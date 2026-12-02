@@ -1,78 +1,223 @@
-// Hourly sweep: finds loans that hit Clear to Close (Encompass-synced
-// Clear_to_Close_Date__c) and texts the borrower a one-time survey link.
-// Only sends 9am-7pm Central. Idempotent: a loan with a token is never re-sent.
-// Env (besides Salesforce/RingCentral): SURVEY_START_DATE (YYYY-MM-DD, nothing
-// with an earlier CTC date is ever texted), SURVEY_ENABLED ("true" to send).
+// Hourly sweep (9am-7pm Central) for the clear-to-close client survey.
+//
+// 1. TRIGGER   Loan hits Clear to Close in Jungo (Encompass-synced status
+//              "Clear to Close" or Clear_to_Close_Date__c).
+// 2. CHECK-IN  Post in the loan's RingCentral team chat, @team, asking whether
+//              to opt out. Survey is held 24 hours. Replies:
+//                "OPT OUT <1-5> [note]" -> reason (+ note for Other) saved to
+//                the Loan in Jungo, survey cancelled.
+//                "SEND" -> undoes a chat opt-out. Latest command wins.
+//              Replies are honored at any point in the cadence.
+// 3. CADENCE   After the hold, text the borrowers from 414-488-0438.
+//              Two borrowers with an existing group thread -> one group text.
+//              Otherwise -> individual text to each borrower.
+//              3 touches (default days 0, 2, 5 after the hold); stops as soon
+//              as the survey is submitted or the loan is opted out.
+//
+// A Survey Opt-Out Reason set directly in Jungo always wins.
+// Jungo fields are REUSED existing Loan fields (relabeled); see F in salesforce.mjs.
+// Env (besides Salesforce/RingCentral): SURVEY_START_DATE (YYYY-MM-DD),
+// SURVEY_ENABLED ("true"), SURVEY_HOLD_HOURS (default 24),
+// SURVEY_CADENCE_DAYS (default "0,2,5").
 import crypto from "node:crypto";
-import { query, updateLoan, createTask, LOAN } from "../lib/salesforce.mjs";
-import { sendSms, toE164 } from "../lib/ringcentral.mjs";
+import { query, updateLoan, createTask, LOAN, F, REASON_VALUES, parseState, fmtState } from "../lib/salesforce.mjs";
+import { sendSms, toE164, hasGroupThread, findLoanChat, postToChat, postsSince } from "../lib/ringcentral.mjs";
 
 export const config = { schedule: "7 * * * *" };
 
 const SITE = "https://www.ethanbrooks.mortgage";
-const MAX_PER_RUN = 10;
+const MAX_NEW_PER_RUN = 10;
+const TAG = "[Survey]";
+
+export const REASONS = Object.fromEntries(REASON_VALUES.map((v, i) => [i + 1, v]));
+
+const today = () => new Date().toISOString().slice(0, 10);
+const first = (s) => String(s || "").trim().split(/\s+/)[0] || "";
 
 function centralHour() {
   return Number(new Intl.DateTimeFormat("en-US", { hour: "numeric", hour12: false, timeZone: "America/Chicago" }).format(new Date()));
 }
-
-function smsText(firstName, token) {
-  const hi = firstName ? `Hi ${firstName}, ` : "Hi, ";
-  return `${hi}it's Ethan Brooks and the Refined Mortgage Group team. You're clear to close! Would you take 60 seconds to tell us how we did? ${SITE}/feedback/?t=${token} Reply STOP to opt out.`;
+function centralWhen(d) {
+  return new Intl.DateTimeFormat("en-US", { weekday: "short", hour: "numeric", minute: "2-digit", timeZone: "America/Chicago" }).format(d);
 }
+function cadence() {
+  const d = String(process.env.SURVEY_CADENCE_DAYS || "0,2,5").split(",").map(Number).filter((n) => n >= 0);
+  return d.length === 3 ? d : [0, 2, 5];
+}
+
+// ---------- Copy (needs Fairway review) ----------
+export function smsText(touch, names, link) {
+  const hi = names.length === 2 ? `Hi ${names[0]} and ${names[1]}, ` : names[0] ? `Hi ${names[0]}, ` : "Hi, ";
+  const you = names.length === 2 ? "one of you" : "you";
+  if (touch === 1) return `${hi}it's Ethan Brooks with Refined Mortgage Group. You're clear to close! Would ${you} take 60 seconds to tell us how we did? ${link} Reply STOP to opt out.`;
+  if (touch === 2) return `${hi}quick reminder from Ethan Brooks: your feedback on your loan experience takes about a minute and really helps our team. ${link} Reply STOP to opt out.`;
+  return `${hi}last note from me on this. If you have a minute, I'd love to hear how we did: ${link} Thank you for trusting us with your home loan! Reply STOP to opt out.`;
+}
+
+function holdPost(chatId, sendAt) {
+  return [
+    `${TAG} ![:Team](${chatId}) This loan is clear to close. The client survey text goes out after **${centralWhen(sendAt)} CT** (up to 3 texts over ${cadence()[2]} days) unless someone opts it out.`,
+    ``,
+    `To stop it, reply in this chat with one of:`,
+    `**OPT OUT 1**: client asked not to be contacted`,
+    `**OPT OUT 2**: active complaint or dispute`,
+    `**OPT OUT 3**: hostile or abusive conduct`,
+    `**OPT OUT 4**: compliance or legal hold`,
+    `**OPT OUT 5 your note**: other (your note is saved to the loan in Jungo)`,
+    ``,
+    `No reply = it sends. Changed your mind? Reply **SEND**.`,
+    `_Opt out for conduct, disputes, or do-not-contact, not because a client might score us low._`,
+  ].join("\n");
+}
+
+// Latest command in the replies wins. null | {type:"send"} | {type:"optout", code, note}
+export function parseCommand(posts, holdPostId) {
+  let cmd = null;
+  for (const p of posts) {
+    if (p.id === holdPostId) continue;
+    const text = String(p.text || "").replace(/\*|_/g, "").trim();
+    if (!text || text.startsWith(TAG)) continue;
+    const m = text.match(/\bopt[\s-]?out\b[\s:\-–—#]*([1-5])?[\s:\-–—.)]*([\s\S]*)$/i);
+    if (m) {
+      let code = m[1] ? Number(m[1]) : 5;
+      const note = (m[2] || "").trim();
+      if (!m[1]) {
+        if (/do not contact|dnc|asked not|don'?t contact/i.test(note)) code = 1;
+        else if (/complain|dispute/i.test(note)) code = 2;
+        else if (/hostile|abusive|threat|rude/i.test(note)) code = 3;
+        else if (/compliance|legal|attorney|lawyer/i.test(note)) code = 4;
+      }
+      cmd = { type: "optout", code, note: note.slice(0, 1000) };
+    } else if (/^send\b/i.test(text)) {
+      cmd = { type: "send" };
+    }
+  }
+  return cmd;
+}
+
+// ---------- Actions ----------
+async function task(loan, subject, description, priority = "Normal", status = "Not Started") {
+  await createTask({ WhatId: loan.Id, OwnerId: loan.OwnerId, Priority: priority, Status: status, Subject: subject, Description: description, ActivityDate: today() });
+}
+const chatNote = (loan, text) => (loan._st && loan._st.chatId ? postToChat(loan._st.chatId, `${TAG} ${text}`).catch(() => {}) : null);
+
+async function recordOptOut(loan, cmd) {
+  const reason = REASONS[cmd.code];
+  const note = cmd.code === 5 ? cmd.note || "(no note given)" : cmd.note || null;
+  await updateLoan(loan.Id, {
+    [F.reason]: reason,
+    [F.comment]: note ? note.slice(0, 255) : null,
+    Survey_Review_Status__c: "Survey complete; review not applicable",
+  });
+  await task(loan, `Survey opted out: ${reason}`, `${note ? `Note: ${note}\n` : ""}Recorded from the RingCentral loan chat.`, "Normal", "Completed");
+  await chatNote(loan, `Got it. Survey **opted out**: ${reason}${note ? ` (“${note}”)` : ""}. Saved to the loan in Jungo.${loan._st.touches ? " No more texts will go out." : ""}`);
+}
+
+// Who gets texted and how. Returns [{ to: string|string[], names: string[] }]
+async function recipients(loan) {
+  const b1 = toE164(loan.Borrower_Cell_LOS__c);
+  let b2 = toE164(loan.Co_Borrower_Cell_LOS__c);
+  if (b2 === b1) b2 = null;
+  const n1 = first(loan.Borrower_First_Name__c || loan.MtgPlanner_CRM__Borrower_First_Name__c);
+  const n2 = first(loan.Co_Borrower_Name_LOS__c);
+  if (b1 && b2) {
+    if (await hasGroupThread([b1, b2])) return [{ to: [b1, b2], names: [n1, n2].filter(Boolean) }];
+    return [{ to: b1, names: [n1] }, { to: b2, names: [n2] }];
+  }
+  if (b1) return [{ to: b1, names: [n1] }];
+  if (b2) return [{ to: b2, names: [n2] }];
+  return [];
+}
+
+async function sendTouch(loan, touch) {
+  const st = loan._st;
+  const groups = await recipients(loan);
+  if (!groups.length) {
+    await updateLoan(loan.Id, { [F.state]: fmtState({ ...st, touches: "X" }), Survey_Review_Status__c: "Survey incomplete" });
+    await task(loan, "Survey not sent: no valid borrower cell",
+      "No valid Borrower or Co-Borrower Cell (LOS). Fix the number in Encompass, then clear the Survey Tracking field on this loan to restart.");
+    await chatNote(loan, "Survey **not sent**: no valid borrower cell in Encompass.");
+    return "skipped";
+  }
+  // Record the touch BEFORE sending so a crash or retry can never double-text.
+  await updateLoan(loan.Id, { [F.state]: fmtState({ ...st, touches: touch }), Survey_Review_Status__c: "Survey incomplete" });
+  const link = `${SITE}/feedback/?t=${st.token}`;
+  let ok = 0;
+  const failed = [];
+  for (const g of groups) {
+    try { await sendSms(g.to, smsText(touch, g.names, link)); ok++; }
+    catch { failed.push(Array.isArray(g.to) ? "group text" : g.to.slice(-4)); }
+  }
+  if (failed.length) {
+    await task(loan, `Survey text ${touch} of 3 failed`,
+      `RingCentral rejected ${failed.length} send(s) (${failed.join(", ")}; last 4 digits shown). The borrower may have replied STOP, or the number can't take texts. The cadence continues on schedule for anyone else.`);
+  }
+  const how = groups.length === 1 && Array.isArray(groups[0].to) ? "group text to both borrowers" : groups.length === 2 ? "individual texts to both borrowers" : "text to the borrower";
+  if (ok) await chatNote(loan, `Survey text **${touch} of 3** sent (${how}).`);
+  return ok ? "sent" : "failed";
+}
+
+// ---------- Sweep ----------
+const FIELDS = `Id, OwnerId, MtgPlanner_CRM__Loan_1st_TD__c, Borrower_Cell_LOS__c, Co_Borrower_Cell_LOS__c,
+  Borrower_First_Name__c, MtgPlanner_CRM__Borrower_First_Name__c, Co_Borrower_Name_LOS__c, ${F.state}`;
+const REASON_LIST = REASON_VALUES.map((v) => `'${v}'`).join(",");
+const ELIGIBLE = `(${F.reason} = null OR ${F.reason} NOT IN (${REASON_LIST}))
+  AND ${F.score} = null
+  AND Borrower_added_to_GatherUp__c = false
+  AND MtgPlanner_CRM__Status__c NOT IN ('Cancelled','Suspended')`;
 
 export default async () => {
   if (process.env.SURVEY_ENABLED !== "true") return new Response("disabled");
   const h = centralHour();
-  if (h < 9 || h >= 19) return new Response("outside sending hours");
-
+  if (h < 9 || h >= 19) return new Response("outside hours");
   const start = process.env.SURVEY_START_DATE;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(start || "")) return new Response("SURVEY_START_DATE not set", { status: 500 });
+  const holdMs = (Number(process.env.SURVEY_HOLD_HOURS) || 24) * 3600e3;
+  const days = cadence();
+  const stats = { checkIns: 0, optedOut: 0, touches: 0, skipped: 0, errors: 0 };
 
-  const loans = await query(
-    `SELECT Id, OwnerId, Name, Borrower_Cell_LOS__c, Borrower_First_Name__c, MtgPlanner_CRM__Borrower_First_Name__c
-     FROM ${LOAN}
-     WHERE Clear_to_Close_Date__c >= ${start}
-       AND Clear_to_Close_Date__c = LAST_N_DAYS:14
-       AND Survey_Token__c = null
-       AND Borrower_added_to_GatherUp__c = false
-       AND Survey_Opt_Out_Reason__c = null
-       AND MtgPlanner_CRM__Status__c NOT IN ('Cancelled','Suspended')
-     ORDER BY Clear_to_Close_Date__c ASC LIMIT ${MAX_PER_RUN}`
-  );
-
-  let sent = 0, skipped = 0;
-  for (const loan of loans) {
-    const to = toE164(loan.Borrower_Cell_LOS__c);
-    if (!to) {
-      // Mark so we don't retry every hour, and tell the loan owner.
-      await updateLoan(loan.Id, { Survey_Token__c: `NOCELL-${loan.Id}`, Survey_Review_Status__c: "Survey incomplete" });
-      await createTask({
-        WhatId: loan.Id, OwnerId: loan.OwnerId, Priority: "Normal", Status: "Not Started",
-        Subject: "Survey not sent: no valid borrower cell",
-        Description: "The clear-to-close survey text could not be sent because Borrower Cell (LOS) is blank or invalid. Fix the number in Encompass, then clear Survey Token on this loan to resend.",
-        ActivityDate: new Date().toISOString().slice(0, 10),
-      });
-      skipped++;
-      continue;
-    }
-    const token = crypto.randomBytes(24).toString("base64url");
-    // Reserve first so a retry can never double-text.
-    await updateLoan(loan.Id, { Survey_Token__c: token, Survey_Review_Status__c: "Survey incomplete" });
+  // 1-2. New Clear to Close -> @team check-in, start the 24-hour hold.
+  const fresh = await query(`SELECT ${FIELDS} FROM ${LOAN}
+    WHERE ${ELIGIBLE} AND ${F.state} = null
+      AND (Clear_to_Close_Date__c >= ${start}
+           OR (MtgPlanner_CRM__Status__c = 'Clear to Close' AND LastModifiedDate >= ${start}T00:00:00Z))
+      AND (Clear_to_Close_Date__c = null OR Clear_to_Close_Date__c = LAST_N_DAYS:14)
+    LIMIT ${MAX_NEW_PER_RUN}`);
+  for (const loan of fresh) {
     try {
-      const first = (loan.Borrower_First_Name__c || loan.MtgPlanner_CRM__Borrower_First_Name__c || "").trim().split(/\s+/)[0];
-      await sendSms(to, smsText(first, token));
-      sent++;
-    } catch (e) {
-      await updateLoan(loan.Id, { Survey_Token__c: null, Survey_Review_Status__c: null });
-      await createTask({
-        WhatId: loan.Id, OwnerId: loan.OwnerId, Priority: "Normal", Status: "Not Started",
-        Subject: "Survey text failed to send",
-        Description: "RingCentral rejected the clear-to-close survey text. It will retry next hour; if this keeps happening, check the RingCentral app and sending number.",
-        ActivityDate: new Date().toISOString().slice(0, 10),
-      });
-      skipped++;
-    }
+      const sendAt = new Date(Date.now() + holdMs);
+      const chatId = await findLoanChat(loan.MtgPlanner_CRM__Loan_1st_TD__c);
+      let postId = null;
+      if (chatId) postId = (await postToChat(chatId, holdPost(chatId, sendAt)))?.id || null;
+      else await task(loan, "Survey goes out in 24 hours",
+        `No RingCentral chat was found for this loan number, so the team wasn't asked in chat. To stop the survey texts, set Survey Opt-Out Reason on this loan before ${centralWhen(sendAt)} CT.`);
+      const token = crypto.randomBytes(16).toString("hex");
+      await updateLoan(loan.Id, { [F.state]: fmtState({ token, chatId, postId, sendAfter: sendAt.getTime(), touches: 0 }) });
+      stats.checkIns++;
+    } catch { stats.errors++; }
   }
-  return new Response(JSON.stringify({ found: loans.length, sent, skipped }));
+
+  // 2-3. Held or mid-cadence -> honor chat replies; send the next touch when due.
+  const active = await query(`SELECT ${FIELDS} FROM ${LOAN}
+    WHERE ${ELIGIBLE} AND ${F.state} != null
+      AND (NOT ${F.state} LIKE '%|3') AND (NOT ${F.state} LIKE '%|X')
+    ORDER BY LastModifiedDate ASC LIMIT 50`);
+  for (const loan of active) {
+    try {
+      const st = parseState(loan[F.state]);
+      if (!st || st.touches === "X" || st.touches >= 3) continue;
+      loan._st = st;
+      if (st.chatId && st.postId) {
+        const since = new Date(st.sendAfter - holdMs - 60e3).toISOString();
+        const cmd = parseCommand(await postsSince(st.chatId, since), st.postId);
+        if (cmd && cmd.type === "optout") { await recordOptOut(loan, cmd); stats.optedOut++; continue; }
+      }
+      const dueAt = st.sendAfter + days[st.touches] * 864e5;
+      if (Date.now() < dueAt) continue;
+      const r = await sendTouch(loan, st.touches + 1);
+      stats[r === "sent" ? "touches" : "skipped"]++;
+    } catch { stats.errors++; }
+  }
+
+  return new Response(JSON.stringify(stats));
 };

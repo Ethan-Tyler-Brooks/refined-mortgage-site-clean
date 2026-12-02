@@ -8,6 +8,37 @@
 const API = "v62.0";
 export const LOAN = "MtgPlanner_CRM__Transaction_Property__c";
 
+// Survey data lives in EXISTING Loan fields that were relabeled (no new fields).
+// API names never change; only the labels do.
+export const F = {
+  reason: "Hero_s_Profession__c",           // Picklist        -> "Survey Opt-Out Reason"
+  score: "LM_Score__c",                     // Text(20)        -> "Survey Score" ("0".."10")
+  comment: "Overall_Experience__c",         // Text Area(255)  -> "Survey Comment or Opt-Out Note"
+  state: "Realtor_Buying_Agent_Email__c",   // Text(100)       -> "Survey Tracking (system)"
+};
+
+export const REASON_VALUES = [
+  "Client asked not to be contacted",
+  "Active complaint or dispute",
+  "Hostile or abusive conduct",
+  "Compliance or legal hold",
+  "Other (note on file)",
+];
+
+// Survey Tracking format: token|chatId|postId|sendAfterEpochMs|touches
+// touches: 0-3, or "X" = could not send (no valid cell).
+export function parseState(s) {
+  const p = String(s || "").split("|");
+  if (p.length !== 5 || !/^[a-f0-9]{32}$/.test(p[0])) return null;
+  return {
+    token: p[0], chatId: p[1] || null, postId: p[2] || null,
+    sendAfter: Number(p[3]) || 0, touches: p[4] === "X" ? "X" : Number(p[4]) || 0,
+  };
+}
+export function fmtState({ token, chatId, postId, sendAfter, touches }) {
+  return [token, chatId || "", postId || "", sendAfter, touches].join("|");
+}
+
 let cached = null; // { token, instanceUrl, exp }
 
 export async function sfAuth() {
