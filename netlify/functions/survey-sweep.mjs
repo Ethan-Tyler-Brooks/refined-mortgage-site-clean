@@ -161,7 +161,11 @@ async function sendTouch(loan, touch) {
 const FIELDS = `Id, OwnerId, MtgPlanner_CRM__Loan_1st_TD__c, Borrower_Cell_LOS__c, Co_Borrower_Cell_LOS__c,
   Borrower_First_Name__c, MtgPlanner_CRM__Borrower_First_Name__c, Co_Borrower_Name_LOS__c, ${F.state}`;
 const REASON_LIST = REASON_VALUES.map((v) => `'${v}'`).join(",");
-const ELIGIBLE = `(${F.reason} = null OR ${F.reason} NOT IN (${REASON_LIST}))
+// SURVEY_TEST_LOAN_IDS (optional, comma-separated Loan record Ids): when set,
+// the sweep touches ONLY those loans. Used for safe testing; remove to go live.
+const TEST_IDS = String(process.env.SURVEY_TEST_LOAN_IDS || "").split(",").map((x) => x.trim()).filter((x) => /^[a-zA-Z0-9]{15,18}$/.test(x));
+const TEST_FILTER = TEST_IDS.length ? `AND Id IN (${TEST_IDS.map((x) => `'${x}'`).join(",")})` : "";
+const ELIGIBLE = `(${F.reason} = null OR ${F.reason} NOT IN (${REASON_LIST})) ${TEST_FILTER}
   AND ${F.score} = null
   AND Borrower_added_to_GatherUp__c = false
   AND MtgPlanner_CRM__Status__c NOT IN ('Cancelled','Suspended')`;
