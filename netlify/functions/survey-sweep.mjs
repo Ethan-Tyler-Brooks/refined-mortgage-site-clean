@@ -176,7 +176,8 @@ export default async () => {
   if (h < 9 || h >= 19) return new Response("outside hours");
   const start = process.env.SURVEY_START_DATE;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(start || "")) return new Response("SURVEY_START_DATE not set", { status: 500 });
-  const holdMs = (Number(process.env.SURVEY_HOLD_HOURS) || 24) * 3600e3;
+  const holdRaw = Number(process.env.SURVEY_HOLD_HOURS);
+  const holdMs = (Number.isFinite(holdRaw) && holdRaw >= 0 && String(process.env.SURVEY_HOLD_HOURS ?? "").trim() !== "" ? holdRaw : 24) * 3600e3;
   const days = cadence();
   const stats = { checkIns: 0, optedOut: 0, touches: 0, skipped: 0, errors: 0 };
 

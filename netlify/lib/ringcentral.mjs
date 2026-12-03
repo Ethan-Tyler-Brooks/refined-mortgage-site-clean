@@ -80,17 +80,24 @@ export async function hasGroupThread(numbers, days = 365) {
 }
 
 // Loan chats are named "Borrower - Address - LoanNumber". Finds the team whose
-// name ends with the loan number. Scans up to `maxPages` pages of teams.
-export async function findLoanChat(loanNumber, maxPages = 6) {
+// name ends with the loan number: checks recently active chats first (a loan
+// at clear to close is almost always active), then scans all teams.
+export async function findLoanChat(loanNumber, maxPages = 20) {
   const num = String(loanNumber || "").trim();
   if (!/^\d{6,}$/.test(num)) return null;
   const re = new RegExp(`(^|\\D)${num}\\s*$`);
+  const pick = (recs) => (recs || []).find((c) => c.status !== "Archived" && re.test(String(c.name || "").trim()));
+  try {
+    const recent = await rc(chatJwt(), `/team-messaging/v1/recent/chats?type=Team&recordCount=250`);
+    const hit = pick(recent.records);
+    if (hit) return hit.id;
+  } catch { /* fall through to full scan */ }
   let pageToken = "";
   for (let i = 0; i < maxPages; i++) {
     const q = new URLSearchParams({ type: "Team", recordCount: "250" });
     if (pageToken) q.set("pageToken", pageToken);
     const j = await rc(chatJwt(), `/team-messaging/v1/chats?${q}`);
-    const hit = (j.records || []).find((c) => c.status !== "Archived" && re.test(c.name || ""));
+    const hit = pick(j.records);
     if (hit) return hit.id;
     pageToken = j.navigation && j.navigation.nextPageToken;
     if (!pageToken) break;
