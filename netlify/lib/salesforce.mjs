@@ -86,6 +86,24 @@ export function updateLoan(id, fields) {
   return sf(`/sobjects/${LOAN}/${id}`, { method: "PATCH", body: JSON.stringify(fields) });
 }
 
+// Concurrency-safe write: only succeeds if the loan's Survey Tracking is still
+// `expected` AND nobody modified the record since we re-read it. Two overlapping
+// sweep runs can no longer both claim (and text) the same touch.
+export async function claimLoan(id, expected, fields) {
+  await new Promise((r) => setTimeout(r, Math.floor(Math.random() * 1500)));
+  const [cur] = await query(`SELECT ${F.state}, LastModifiedDate FROM ${LOAN} WHERE Id = '${id}'`);
+  if (!cur || (cur[F.state] || "") !== (expected || "")) return false;
+  const { token, instanceUrl } = await sfAuth();
+  const res = await fetch(`${instanceUrl}/services/data/${API}/sobjects/${LOAN}/${id}`, {
+    method: "PATCH",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "If-Unmodified-Since": new Date(cur.LastModifiedDate).toUTCString() },
+    body: JSON.stringify(fields),
+  });
+  if (res.status === 412) return false;
+  if (!res.ok) throw new Error(`Salesforce PATCH failed (${res.status})`);
+  return true;
+}
+
 export function createTask(fields) {
   return sf(`/sobjects/Task`, { method: "POST", body: JSON.stringify(fields) });
 }

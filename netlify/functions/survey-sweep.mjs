@@ -20,13 +20,14 @@
 // SURVEY_ENABLED ("true"), SURVEY_HOLD_HOURS (default 24),
 // SURVEY_CADENCE_DAYS (default "0,2,5").
 import crypto from "node:crypto";
-import { query, updateLoan, createTask, LOAN, F, REASON_VALUES, parseState, fmtState } from "../lib/salesforce.mjs";
+import { query, updateLoan, claimLoan, createTask, LOAN, F, REASON_VALUES, parseState, fmtState } from "../lib/salesforce.mjs";
 import { sendSms, toE164, hasGroupThread, findLoanChat, postToChat, postsSince } from "../lib/ringcentral.mjs";
 
 export const config = { schedule: "7 * * * *" };
 
 const SITE = "https://www.ethanbrooks.mortgage";
 const MAX_NEW_PER_RUN = 10;
+const MAX_SENDS_PER_RUN = 6; // keeps each run short
 const TAG = "[Survey]";
 
 export const REASONS = Object.fromEntries(REASON_VALUES.map((v, i) => [i + 1, v]));
@@ -153,8 +154,8 @@ async function sendTouch(loan, touch) {
     await chatNote(loan, "Survey **not sent**: no valid borrower cell in Encompass.");
     return "skipped";
   }
-  // Record the touch BEFORE sending so a crash or retry can never double-text.
-  await updateLoan(loan.Id, { [F.state]: fmtState({ ...st, touches: touch }), Survey_Review_Status__c: "Survey incomplete" });
+  // Claim the touch BEFORE sending (atomic vs. overlapping runs) so nothing double-texts.
+  if (!(await claimLoan(loan.Id, loan[F.state], { [F.state]: fmtState({ ...st, touches: touch }), Survey_Review_Status__c: "Survey incomplete" }))) return "claimed";
   const link = `${SITE}/feedback/?t=${st.token}`;
   let ok = 0;
   const failed = [];
@@ -239,7 +240,7 @@ async function googleStage(stats) {
       if (st.google === "R" || Date.now() < st.submittedAt + waitMs) continue;
       if (Date.now() > st.submittedAt + 30 * 864e5) continue; // too old to remind
       const groups = await recipients(loan);
-      await updateLoan(loan.Id, { [F.state]: fmtState({ ...st, google: "R" }) }); // record first: never double-text
+      if (!(await claimLoan(loan.Id, loan[F.state], { [F.state]: fmtState({ ...st, google: "R" }) }))) continue; // claim first: never double-text
       const link = `${SITE}/feedback/?t=${st.token}`;
       let ok = 0;
       for (const g of groups) { try { await sendSms(g.to, googleReminderText(g.names, link)); ok++; } catch {} }
@@ -332,8 +333,9 @@ export default async () => {
       }
       const dueAt = st.sendAfter + days[st.touches] * 864e5;
       if (Date.now() < dueAt) continue;
+      if (stats.touches + stats.skipped >= MAX_SENDS_PER_RUN) continue; // rest go next hour
       const r = await sendTouch(loan, st.touches + 1);
-      stats[r === "sent" ? "touches" : "skipped"]++;
+      if (r !== "claimed") stats[r === "sent" ? "touches" : "skipped"]++;
     } catch { stats.errors++; }
   }
 
