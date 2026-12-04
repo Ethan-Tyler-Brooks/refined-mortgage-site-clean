@@ -46,9 +46,10 @@ function cadence() {
 }
 
 // ---------- Copy (needs Fairway review) ----------
-export function smsText(touch, names, link) {
+export function smsText(touch, names, link, kind = "") {
   const hi = names.length === 2 ? `Hi ${names[0]} and ${names[1]}, ` : names[0] ? `Hi ${names[0]}, ` : "Hi, ";
   const you = names.length === 2 ? "one of you" : "you";
+  if (touch === 1 && kind === "PC") return `${hi}it's Ethan Brooks with Refined Mortgage Group. Hope you're settling in! We're catching up on feedback from recent clients. Would ${you} take 60 seconds to tell us how we did on your loan? ${link} Reply STOP to opt out.`;
   if (touch === 1) return `${hi}it's Ethan Brooks with Refined Mortgage Group. You're clear to close! Would ${you} take 60 seconds to tell us how we did? ${link} Reply STOP to opt out.`;
   if (touch === 2) return `${hi}quick reminder from Ethan Brooks: your feedback on your loan experience takes about a minute and really helps our team. ${link} Reply STOP to opt out.`;
   return `${hi}last note from me on this. If you have a minute, I'd love to hear how we did: ${link} Thank you for trusting us with your home loan! Reply STOP to opt out.`;
@@ -158,7 +159,7 @@ async function sendTouch(loan, touch) {
   let ok = 0;
   const failed = [];
   for (const g of groups) {
-    try { await sendSms(g.to, smsText(touch, g.names, link)); ok++; }
+    try { await sendSms(g.to, smsText(touch, g.names, link, st.kind)); ok++; }
     catch { failed.push(Array.isArray(g.to) ? "group text" : g.to.slice(-4)); }
   }
   if (failed.length) {
@@ -247,6 +248,20 @@ async function googleStage(stats) {
   }
 }
 
+// ---------- DPA 2nd mortgages (per Ethan) ----------
+// A down-payment-assistance 2nd ("SECOND ..." program) on the same borrower and
+// property as a 1st mortgage is one client and one loan: survey the 1st only.
+const esc = (x) => String(x || "").replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+export async function isDpaSecond(loan) {
+  if (!/^\s*SECOND\b/i.test(loan.MtgPlanner_CRM__Loan_Program_1st_TD__c || "")) return false;
+  if (!loan.MtgPlanner_CRM__Borrower_Name__c) return false;
+  const sib = await query(`SELECT Id FROM ${LOAN}
+    WHERE Id != '${loan.Id}' AND MtgPlanner_CRM__Borrower_Name__c = '${esc(loan.MtgPlanner_CRM__Borrower_Name__c)}'
+      AND MtgPlanner_CRM__Property_Address__c = '${esc(loan.MtgPlanner_CRM__Property_Address__c)}'
+      AND (NOT MtgPlanner_CRM__Loan_Program_1st_TD__c LIKE 'SECOND%') LIMIT 1`);
+  return sib.length > 0;
+}
+
 // ---------- Sweep ----------
 const FIELDS = `Id, OwnerId, MtgPlanner_CRM__Loan_1st_TD__c, Borrower_Cell_LOS__c, Co_Borrower_Cell_LOS__c,
   Borrower_First_Name__c, MtgPlanner_CRM__Borrower_First_Name__c, Co_Borrower_Name_LOS__c, ${F.state},
@@ -272,10 +287,10 @@ export default async () => {
   const holdRaw = Number(process.env.SURVEY_HOLD_HOURS);
   const holdMs = (Number.isFinite(holdRaw) && holdRaw >= 0 && String(process.env.SURVEY_HOLD_HOURS ?? "").trim() !== "" ? holdRaw : 24) * 3600e3;
   const days = cadence();
-  const stats = { checkIns: 0, optedOut: 0, touches: 0, skipped: 0, googleFound: 0, googleNear: 0, googleReminders: 0, errors: 0 };
+  const stats = { checkIns: 0, optedOut: 0, touches: 0, skipped: 0, googleFound: 0, googleNear: 0, googleReminders: 0, dpaSkipped: 0, errors: 0 };
 
   // 1-2. New Clear to Close -> @team check-in, start the 24-hour hold.
-  const fresh = await query(`SELECT ${FIELDS} FROM ${LOAN}
+  const fresh = await query(`SELECT ${FIELDS}, MtgPlanner_CRM__Loan_Program_1st_TD__c, MtgPlanner_CRM__Borrower_Name__c, MtgPlanner_CRM__Property_Address__c FROM ${LOAN}
     WHERE ${ELIGIBLE} AND ${F.state} = null
       AND (Clear_to_Close_Date__c >= ${start}
            OR (MtgPlanner_CRM__Status__c = 'Clear to Close' AND LastModifiedDate >= ${start}T00:00:00Z))
@@ -283,6 +298,11 @@ export default async () => {
     LIMIT ${MAX_NEW_PER_RUN}`);
   for (const loan of fresh) {
     try {
+      if (await isDpaSecond(loan)) {
+        await updateLoan(loan.Id, { [F.state]: "DPA2|X" }); // same client as the 1st mortgage: survey once, on the 1st
+        stats.dpaSkipped++;
+        continue;
+      }
       const sendAt = new Date(Date.now() + holdMs);
       const chatId = await findLoanChat(loan.MtgPlanner_CRM__Loan_1st_TD__c);
       let postId = null;

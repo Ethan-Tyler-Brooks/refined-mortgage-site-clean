@@ -33,13 +33,14 @@ export function parseState(s) {
   const p = String(s || "").split("|");
   if ((p.length !== 5 && p.length !== 7) || !/^[a-f0-9]{32}$/.test(p[0])) return null;
   return {
-    token: p[0], chatId: p[1] || null, postId: p[2] || null,
+    // chatId "PC" marks a past-client backfill (no team chat, past-client wording).
+    token: p[0], chatId: p[1] && p[1] !== "PC" ? p[1] : null, postId: p[2] || null, kind: p[1] === "PC" ? "PC" : "",
     sendAfter: Number(p[3]) || 0, touches: p[4] === "X" ? "X" : Number(p[4]) || 0,
     submittedAt: Number(p[5]) || 0, google: p[6] || "",
   };
 }
-export function fmtState({ token, chatId, postId, sendAfter, touches, submittedAt, google }) {
-  const base = [token, chatId || "", postId || "", sendAfter, touches];
+export function fmtState({ token, chatId, postId, sendAfter, touches, submittedAt, google, kind }) {
+  const base = [token, kind === "PC" ? "PC" : chatId || "", postId || "", sendAfter, touches];
   return (submittedAt || google ? base.concat([submittedAt || 0, google || ""]) : base).join("|");
 }
 
