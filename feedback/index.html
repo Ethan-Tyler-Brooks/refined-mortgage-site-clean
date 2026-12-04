@@ -41,6 +41,7 @@ textarea:focus,.scale button:focus-visible{outline:2px solid var(--forest);outli
 .msg{color:#a33;margin-top:12px;min-height:1.4em}
 .hidden{display:none}
 @media(max-width:520px){.sv{padding:26px 18px}.scale{gap:4px}.scale button{font-size:.85rem;border-radius:8px}}
+.gsmall{margin-top:14px;font-size:.95rem;color:var(--moss)}.gsmall a{text-decoration:underline}
 </style>
 </head>
 <body>
@@ -102,6 +103,7 @@ textarea:focus,.scale button:focus-visible{outline:2px solid var(--forest);outli
           <li><a href="/blog/cash-to-close-wisconsin.html">Cash to close</a><span>What you'll bring and how to send it. Always confirm wire instructions by phone with the title company.</span></li>
           <li><a href="/blog/first-property-tax-bill-after-closing-wisconsin.html">Your first property tax bill</a><span>Why it can look off the first year, and who pays what.</span></li>
         </ul>
+        <p class="gsmall" id="g-small">You're also welcome to leave a public review on <a id="g-link2" target="_blank" rel="noopener noreferrer">Google</a>.</p>
         <p class="follow hidden" id="n-follow">Ethan will personally reach out within one business day. Want to talk sooner? Call or text <a href="tel:4144880438">414-488-0438</a>.</p>
       </div>
     </div>
@@ -134,7 +136,7 @@ document.getElementById('yr').textContent=new Date().getFullYear();
   var show=function(id){['s-load','s-bad','s-done-before','s-form','s-next'].forEach(function(x){$(x).classList.toggle('hidden',x!==id)});
     if(id==='s-next'){$('sv').scrollIntoView({behavior:'smooth',block:'start'});}};
   var score=null;
-  $('g-link').href=GOOGLE;
+  $('g-link').href=GOOGLE;$('g-link2').href=GOOGLE;
 
   var scale=$('scale');
   for(var i=0;i<=10;i++){(function(n){
