@@ -114,12 +114,25 @@ async function recordOptOut(loan, cmd) {
 }
 
 // Who gets texted and how. Returns [{ to: string|string[], names: string[] }]
+// Borrower / co-borrower names. The Encompass-synced co-borrower name field is
+// usually blank, so prefer the linked Contacts.
+const cap = (x) => (x ? x.charAt(0).toUpperCase() + x.slice(1).toLowerCase() : "");
+function people(loan) {
+  const b = loan.MtgPlanner_CRM__Borrower_Name__r || {};
+  const c = loan.Jungo_LOS_S__Coborrower__r || loan.Co_Borrower__r || {};
+  const coName = String(loan.Co_Borrower_Name_LOS__c || "").trim().split(/\s+/);
+  return [
+    { first: cap(first(loan.Borrower_First_Name__c || loan.MtgPlanner_CRM__Borrower_First_Name__c || b.FirstName)), last: String(b.LastName || "") },
+    { first: cap(first(c.FirstName || coName[0])), last: String(c.LastName || (coName.length > 1 ? coName[coName.length - 1] : "")) },
+  ];
+}
+
 async function recipients(loan) {
   const b1 = toE164(loan.Borrower_Cell_LOS__c);
   let b2 = toE164(loan.Co_Borrower_Cell_LOS__c);
   if (b2 === b1) b2 = null;
-  const n1 = first(loan.Borrower_First_Name__c || loan.MtgPlanner_CRM__Borrower_First_Name__c);
-  const n2 = first(loan.Co_Borrower_Name_LOS__c);
+  const [p1, p2] = people(loan);
+  const n1 = p1.first, n2 = p2.first;
   if (b1 && b2) {
     if (await hasGroupThread([b1, b2])) return [{ to: [b1, b2], names: [n1, n2].filter(Boolean) }];
     return [{ to: b1, names: [n1] }, { to: b2, names: [n2] }];
@@ -157,9 +170,89 @@ async function sendTouch(loan, touch) {
   return ok ? "sent" : "failed";
 }
 
+// ---------- Google review check + one reminder (8+ scores only, per Ethan) ----------
+// Reads the latest 50 Google reviews from the public Featurable widget feed
+// (refreshes about every 48h on the free plan). Env: FEATURABLE_WIDGET_ID,
+// SURVEY_GOOGLE_REMINDER_DAYS (default 3).
+const norm = (x) => String(x || "").toLowerCase().normalize("NFD").replace(/[^a-z ]/g, " ").trim().split(/\s+/).filter(Boolean);
+export function matchReview(reviews, persons, sinceMs) {
+  let near = null;
+  for (const r of reviews) {
+    if (Date.parse(r.createTime) < sinceMs) continue;
+    const a = norm(r.reviewer && r.reviewer.displayName);
+    if (!a.length) continue;
+    const af = a[0], al = a[a.length - 1];
+    for (const p of persons) {
+      const pf = norm(p.first)[0], plast = norm(p.last), pl = plast[plast.length - 1];
+      if (!pf) continue;
+      if (af === pf && pl && (al === pl || plast.includes(al))) return { type: "match", name: r.reviewer.displayName };
+      if ((af === pf && (a.length === 1 || (pl && al[0] === pl[0]))) || (pl && al === pl && af[0] === pf[0])) near = near || { type: "near", name: r.reviewer.displayName };
+    }
+  }
+  return near;
+}
+
+export function googleReminderText(names, link) {
+  const hi = names.length === 2 ? `Hi ${names[0]} and ${names[1]}, ` : names[0] ? `Hi ${names[0]}, ` : "Hi, ";
+  return `${hi}thanks again for the kind words! If you have a minute, a Google review helps other Wisconsin families find us: ${link} Reply STOP to opt out.`;
+}
+
+async function fetchGoogleReviews() {
+  const id = process.env.FEATURABLE_WIDGET_ID || "ea2be386-8232-423c-a0fa-7d581d435d77";
+  const res = await fetch(`https://api.featurable.com/v1/widgets/${id}`);
+  if (!res.ok) throw new Error(`Featurable ${res.status}`);
+  const j = await res.json();
+  if (!j.success || !Array.isArray(j.reviews)) throw new Error("Featurable bad payload");
+  return j.reviews;
+}
+
+async function googleStage(stats) {
+  const loans = await query(`SELECT ${FIELDS}, ${F.score} FROM ${LOAN}
+    WHERE ${F.score} IN ('8','9','10') AND ${F.reason} = null ${TEST_FILTER}
+      AND Survey_Review_Status__c = 'Survey complete; review not yet added'
+      AND ${F.state} != null AND (NOT ${F.state} LIKE '%|P') AND (NOT ${F.state} LIKE '%|N')
+    ORDER BY LastModifiedDate ASC LIMIT 50`);
+  const pending = loans.map((l) => ({ l, st: parseState(l[F.state]) })).filter((x) => x.st && x.st.submittedAt);
+  if (!pending.length) return;
+  const reviews = await fetchGoogleReviews();
+  const days = Number(process.env.SURVEY_GOOGLE_REMINDER_DAYS);
+  const waitMs = (Number.isFinite(days) && days >= 0 && String(process.env.SURVEY_GOOGLE_REMINDER_DAYS ?? "").trim() !== "" ? days : 3) * 864e5;
+  for (const { l: loan, st } of pending) {
+    try {
+      loan._st = st;
+      const persons = people(loan);
+      const m = matchReview(reviews, persons, st.submittedAt - 2 * 864e5);
+      if (m && m.type === "match") {
+        await updateLoan(loan.Id, { [F.state]: fmtState({ ...st, google: "P" }), Survey_Review_Status__c: "Survey complete; review added to Google" });
+        await chatNote(loan, `Google review **posted** (${m.name}). Thank you!`);
+        stats.googleFound++;
+        continue;
+      }
+      if (m && m.type === "near") {
+        await updateLoan(loan.Id, { [F.state]: fmtState({ ...st, google: "N" }) });
+        await task(loan, "Google review: possible match, please confirm",
+          `A new Google review from "${m.name}" may be from this client. If it is, set Survey/Review Status to "Survey complete; review added to Google". If not, clear the last "|N" from Survey Tracking to allow the Google reminder.`);
+        stats.googleNear++;
+        continue;
+      }
+      if (st.google === "R" || Date.now() < st.submittedAt + waitMs) continue;
+      if (Date.now() > st.submittedAt + 30 * 864e5) continue; // too old to remind
+      const groups = await recipients(loan);
+      await updateLoan(loan.Id, { [F.state]: fmtState({ ...st, google: "R" }) }); // record first: never double-text
+      const link = `${SITE}/feedback/?t=${st.token}`;
+      let ok = 0;
+      for (const g of groups) { try { await sendSms(g.to, googleReminderText(g.names, link)); ok++; } catch {} }
+      if (ok) { await chatNote(loan, "Google review **reminder** sent (not posted yet after 3 days)."); stats.googleReminders++; }
+    } catch { stats.errors++; }
+  }
+}
+
 // ---------- Sweep ----------
 const FIELDS = `Id, OwnerId, MtgPlanner_CRM__Loan_1st_TD__c, Borrower_Cell_LOS__c, Co_Borrower_Cell_LOS__c,
-  Borrower_First_Name__c, MtgPlanner_CRM__Borrower_First_Name__c, Co_Borrower_Name_LOS__c, ${F.state}`;
+  Borrower_First_Name__c, MtgPlanner_CRM__Borrower_First_Name__c, Co_Borrower_Name_LOS__c, ${F.state},
+  MtgPlanner_CRM__Borrower_Name__r.FirstName, MtgPlanner_CRM__Borrower_Name__r.LastName,
+  Jungo_LOS_S__Coborrower__r.FirstName, Jungo_LOS_S__Coborrower__r.LastName,
+  Co_Borrower__r.FirstName, Co_Borrower__r.LastName`;
 const REASON_LIST = REASON_VALUES.map((v) => `'${v}'`).join(",");
 // SURVEY_TEST_LOAN_IDS (optional, comma-separated Loan record Ids): when set,
 // the sweep touches ONLY those loans. Used for safe testing; remove to go live.
@@ -179,7 +272,7 @@ export default async () => {
   const holdRaw = Number(process.env.SURVEY_HOLD_HOURS);
   const holdMs = (Number.isFinite(holdRaw) && holdRaw >= 0 && String(process.env.SURVEY_HOLD_HOURS ?? "").trim() !== "" ? holdRaw : 24) * 3600e3;
   const days = cadence();
-  const stats = { checkIns: 0, optedOut: 0, touches: 0, skipped: 0, errors: 0 };
+  const stats = { checkIns: 0, optedOut: 0, touches: 0, skipped: 0, googleFound: 0, googleNear: 0, googleReminders: 0, errors: 0 };
 
   // 1-2. New Clear to Close -> @team check-in, start the 24-hour hold.
   const fresh = await query(`SELECT ${FIELDS} FROM ${LOAN}
@@ -223,6 +316,8 @@ export default async () => {
       stats[r === "sent" ? "touches" : "skipped"]++;
     } catch { stats.errors++; }
   }
+
+  try { await googleStage(stats); } catch { stats.errors++; }
 
   return new Response(JSON.stringify(stats));
 };

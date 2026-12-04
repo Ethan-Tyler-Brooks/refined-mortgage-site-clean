@@ -1,10 +1,10 @@
 // /api/survey
-//   GET  ?t=TOKEN               -> { ok, firstName, completed }
+//   GET  ?t=TOKEN               -> { ok, firstName, completed, score?, comment? }
 //   POST { t, score, comment }  -> writes score/comment to the Loan in Jungo
 // Every response is also logged as a completed Task with the full comment.
 // Low scores (0-8) create a High-priority Task for the loan owner and,
 // if ALERT_SMS_TO is set, text an alert (no client details in the text).
-import { query, updateLoan, createTask, LOAN, F } from "../lib/salesforce.mjs";
+import { query, updateLoan, createTask, LOAN, F, parseState, fmtState } from "../lib/salesforce.mjs";
 import { sendSms } from "../lib/ringcentral.mjs";
 
 export const config = { path: "/api/survey" };
@@ -17,7 +17,7 @@ const json = (body, status = 200) =>
 async function findLoan(t) {
   if (!TOKEN_RE.test(t || "")) return null; // hex only, so safe inside LIKE
   const rows = await query(
-    `SELECT Id, OwnerId, ${F.score}, Borrower_First_Name__c, MtgPlanner_CRM__Borrower_First_Name__c
+    `SELECT Id, OwnerId, ${F.score}, ${F.comment}, ${F.state}, Borrower_First_Name__c, MtgPlanner_CRM__Borrower_First_Name__c
      FROM ${LOAN} WHERE ${F.state} LIKE '${t}|%' LIMIT 1`
   );
   return rows[0] || null;
@@ -29,7 +29,10 @@ export default async (req) => {
       const loan = await findLoan(new URL(req.url).searchParams.get("t"));
       if (!loan) return json({ ok: false }, 404);
       const first = (loan.Borrower_First_Name__c || loan.MtgPlanner_CRM__Borrower_First_Name__c || "").trim().split(/\s+/)[0];
-      return json({ ok: true, firstName: first || null, completed: loan[F.score] != null });
+      const done = loan[F.score] != null;
+      // Completed surveys reopen in "share" mode (used by the Google reminder text).
+      return json({ ok: true, firstName: first || null, completed: done,
+        score: done ? Number(loan[F.score]) : null, comment: done ? loan[F.comment] || "" : null });
     }
 
     if (req.method === "POST") {
@@ -43,7 +46,9 @@ export default async (req) => {
       if (!loan) return json({ ok: false }, 404);
       if (loan[F.score] != null) return json({ ok: false, error: "completed" }, 409);
 
+      const st = parseState(loan[F.state]);
       await updateLoan(loan.Id, {
+        ...(st ? { [F.state]: fmtState({ ...st, submittedAt: Date.now(), google: "" }) } : {}),
         [F.score]: String(score),
         [F.comment]: comment.length > 255 ? comment.slice(0, 252) + "..." : comment || null,
         Survey_Review_Status__c: "Survey complete; review not yet added",

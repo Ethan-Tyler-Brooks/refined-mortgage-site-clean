@@ -153,6 +153,13 @@ document.getElementById('yr').textContent=new Date().getFullYear();
     fetch('/api/survey?t='+encodeURIComponent(t)).then(function(r){return r.ok?r.json():null}).then(function(d){
       if(!d||!d.ok){show('s-bad');return;}
       if(d.firstName){$('hello').textContent='How did we do, '+d.firstName+'?';}
+      if(d.completed && d.score>=8){ // share mode: reopened from the Google reminder text
+        score=d.score; $('comment').value=d.comment||'';
+        nextStep(d.comment||''); $('n-close').classList.add('hidden');
+        $('next-sub').textContent='Thanks again for your feedback!';
+        if(score<10){$('g-big').classList.remove('hidden');$('g-small').classList.add('hidden');if(!d.comment){$('copy').classList.add('hidden');}}
+        return;
+      }
       show(d.completed?'s-done-before':'s-form');
     }).catch(function(){show('s-bad')});
   }

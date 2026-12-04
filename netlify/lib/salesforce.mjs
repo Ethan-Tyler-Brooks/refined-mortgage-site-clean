@@ -25,18 +25,22 @@ export const REASON_VALUES = [
   "Other (note on file)",
 ];
 
-// Survey Tracking format: token|chatId|postId|sendAfterEpochMs|touches
+// Survey Tracking format: token|chatId|postId|sendAfterEpochMs|touches[|submittedAtMs|google]
 // touches: 0-3, or "X" = could not send (no valid cell).
+// google: "" (pending), "R" (Google reminder sent), "P" (review found on Google),
+//         "N" (possible match, Ethan asked to confirm)
 export function parseState(s) {
   const p = String(s || "").split("|");
-  if (p.length !== 5 || !/^[a-f0-9]{32}$/.test(p[0])) return null;
+  if ((p.length !== 5 && p.length !== 7) || !/^[a-f0-9]{32}$/.test(p[0])) return null;
   return {
     token: p[0], chatId: p[1] || null, postId: p[2] || null,
     sendAfter: Number(p[3]) || 0, touches: p[4] === "X" ? "X" : Number(p[4]) || 0,
+    submittedAt: Number(p[5]) || 0, google: p[6] || "",
   };
 }
-export function fmtState({ token, chatId, postId, sendAfter, touches }) {
-  return [token, chatId || "", postId || "", sendAfter, touches].join("|");
+export function fmtState({ token, chatId, postId, sendAfter, touches, submittedAt, google }) {
+  const base = [token, chatId || "", postId || "", sendAfter, touches];
+  return (submittedAt || google ? base.concat([submittedAt || 0, google || ""]) : base).join("|");
 }
 
 let cached = null; // { token, instanceUrl, exp }
