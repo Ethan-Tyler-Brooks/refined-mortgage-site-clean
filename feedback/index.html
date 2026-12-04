@@ -164,6 +164,7 @@ document.getElementById('yr').textContent=new Date().getFullYear();
       if(!comment){$('copy').classList.add('hidden');}
     }else{
       $('n-close').classList.remove('hidden');
+      if(score<8){$('g-small').classList.add('hidden');}
       if(score<=8){$('n-follow').classList.remove('hidden');}
     }
     show('s-next');
