@@ -49,7 +49,7 @@ function cadence() {
 export function smsText(touch, names, link, kind = "") {
   const hi = names.length === 2 ? `Hi ${names[0]} and ${names[1]}, ` : names[0] ? `Hi ${names[0]}, ` : "Hi, ";
   const you = names.length === 2 ? "one of you" : "you";
-  if (touch === 1 && kind === "PC") return `${hi}it's Ethan Brooks with Refined Mortgage Group. Hope you're settling in! We're catching up on feedback from recent clients. Would ${you} take 60 seconds to tell us how we did on your loan? ${link} Reply STOP to opt out.`;
+  if (touch === 1 && kind === "PC") return `${hi}it's Ethan Brooks with Refined Mortgage Group! Hope all is well at home. Would ${you} take 60 seconds to tell us how we did on your loan? We'd love to hear from you! ${link} Reply STOP to opt out.`;
   if (touch === 1) return `${hi}it's Ethan Brooks with Refined Mortgage Group. You're clear to close! Would ${you} take 60 seconds to tell us how we did? ${link} Reply STOP to opt out.`;
   if (touch === 2) return `${hi}quick reminder from Ethan Brooks: your feedback on your loan experience takes about a minute and really helps our team. ${link} Reply STOP to opt out.`;
   return `${hi}last note from me on this. If you have a minute, I'd love to hear how we did: ${link} Thank you for trusting us with your home loan! Reply STOP to opt out.`;
