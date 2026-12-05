@@ -3,7 +3,7 @@
 //   POST { t, score, comment }  -> writes score/comment to the Loan in Jungo
 // Every response is also logged as a completed Task with the full comment.
 // Low scores (0-8) create a High-priority Task for the loan owner and,
-// if ALERT_SMS_TO is set, text an alert (no client details in the text).
+// Every response texts ALERT_SMS_TO the client's name, score and full comment.
 import { query, updateLoan, createTask, LOAN, F, parseState, fmtState } from "../lib/salesforce.mjs";
 import { sendSms } from "../lib/ringcentral.mjs";
 
@@ -17,7 +17,8 @@ const json = (body, status = 200) =>
 async function findLoan(t) {
   if (!TOKEN_RE.test(t || "")) return null; // hex only, so safe inside LIKE
   const rows = await query(
-    `SELECT Id, OwnerId, ${F.score}, ${F.comment}, ${F.state}, Borrower_First_Name__c, MtgPlanner_CRM__Borrower_First_Name__c
+    `SELECT Id, OwnerId, ${F.score}, ${F.comment}, ${F.state}, Borrower_First_Name__c, MtgPlanner_CRM__Borrower_First_Name__c,
+       Name, MtgPlanner_CRM__Loan_1st_TD__c, MtgPlanner_CRM__Borrower_Name__r.Name, Jungo_LOS_S__Coborrower__r.Name, Co_Borrower__r.Name
      FROM ${LOAN} WHERE ${F.state} LIKE '${t}|%' LIMIT 1`
   );
   return rows[0] || null;
@@ -60,8 +61,14 @@ export default async (req) => {
         Subject: low ? `Survey alert: ${score}/10, follow up` : `Survey response: ${score}/10`,
         Description: comment || "(no comment left)",
       });
-      if (low && process.env.ALERT_SMS_TO) {
-        await sendSms(process.env.ALERT_SMS_TO, `Client survey alert: a client scored us ${score}/10. Check your Jungo tasks to follow up.`).catch(() => {});
+      // Every response: text Ethan who it was and everything they wrote (per Ethan).
+      if (process.env.ALERT_SMS_TO) {
+        const b = (loan.MtgPlanner_CRM__Borrower_Name__r || {}).Name;
+        const c = (loan.Jungo_LOS_S__Coborrower__r || loan.Co_Borrower__r || {}).Name;
+        const who = [b, c && c !== b ? c : null].filter(Boolean).join(" & ") || String(loan.Name || "").split(" - ")[0] || "Unknown client";
+        const said = comment ? `"${comment.length > 700 ? comment.slice(0, 697) + "..." : comment}"` : "(no comment left)";
+        const msg = `${low ? "⚠️ " : ""}Survey ${score}/10 from ${who}${c ? " (one of them)" : ""}, loan ${loan.MtgPlanner_CRM__Loan_1st_TD__c || "?"}:\n${said}${low ? "\nFollow-up task is in Jungo." : ""}`;
+        await sendSms(process.env.ALERT_SMS_TO, msg).catch(() => {});
       }
       return json({ ok: true });
     }
