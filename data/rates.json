@@ -1,31 +1,31 @@
 {
-  "updated": "2026-12-08T14:08:39Z",
+  "updated": "2026-12-09T14:08:40Z",
   "adjustment": -0.25,
   "note": "Default calculator rates = program market metric + adjustment. Estimates, not quotes.",
   "programs": {
     "conventional": {
-      "metric": 7.21,
-      "asOf": "2026-12-07",
+      "metric": 7.237,
+      "asOf": "2026-12-08",
       "source": "FRED OBMMIC30YF (Optimal Blue 30-yr conforming index)"
     },
     "fha": {
-      "metric": 6.974,
-      "asOf": "2026-12-07",
+      "metric": 7.031,
+      "asOf": "2026-12-08",
       "source": "FRED OBMMIFHA30YF"
     },
     "va": {
-      "metric": 6.868,
-      "asOf": "2026-12-07",
+      "metric": 6.89,
+      "asOf": "2026-12-08",
       "source": "FRED OBMMIVA30YF"
     },
     "usda": {
-      "metric": 7.044,
-      "asOf": "2026-12-07",
+      "metric": 7.03,
+      "asOf": "2026-12-08",
       "source": "FRED OBMMIUSDA30YF"
     },
     "wheda": {
       "metric": 6.75,
-      "asOf": "2026-12-08",
+      "asOf": "2026-12-09",
       "source": "UW Credit Union published WHEDA 30-yr fixed first-time homebuyer rate (uwcu.org/mortgage-home-loans/options/wheda)"
     }
   },
