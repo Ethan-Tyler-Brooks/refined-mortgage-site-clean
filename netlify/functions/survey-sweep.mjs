@@ -21,7 +21,7 @@
 // SURVEY_CADENCE_DAYS (default "0,2,5").
 import crypto from "node:crypto";
 import { query, updateLoan, claimLoan, createTask, LOAN, F, REASON_VALUES, parseState, fmtState } from "../lib/salesforce.mjs";
-import { sendSms, toE164, hasGroupThread, findLoanChat, postToChat, postsSince } from "../lib/ringcentral.mjs";
+import { sendSms, toE164, hasGroupThread, findLoanChat, postToChat, postsSince, getPost } from "../lib/ringcentral.mjs";
 
 export const config = { schedule: "7 * * * *" };
 
@@ -41,6 +41,23 @@ function centralHour() {
 function centralWhen(d) {
   return new Intl.DateTimeFormat("en-US", { weekday: "short", hour: "numeric", minute: "2-digit", timeZone: "America/Chicago" }).format(d);
 }
+// 10:00 AM Central on the day after `ymd` (YYYY-MM-DD), as a Date. Handles CST/CDT.
+export function dayAfterClosing(ymd) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd || "")) return null;
+  const d = new Date(`${ymd}T16:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + 1);
+  const off = new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", timeZoneName: "shortOffset" })
+    .formatToParts(d).find((x) => x.type === "timeZoneName").value; // "GMT-6" / "GMT-5"
+  const h = 10 - Number(off.replace("GMT", "") || -6); // 10am local in UTC hours
+  d.setUTCHours(h, 0, 0, 0);
+  return d;
+}
+// First text goes out the day after closing (per Ethan), never sooner than the hold.
+function firstSendAt(loan, holdMs, from = Date.now()) {
+  const after = dayAfterClosing(loan.MtgPlanner_CRM__Closing_Date__c);
+  return new Date(Math.max(from + holdMs, after ? after.getTime() : 0));
+}
+
 function cadence() {
   const d = String(process.env.SURVEY_CADENCE_DAYS || "0,2,5").split(",").map(Number).filter((n) => n >= 0);
   return d.length === 3 ? d : [0, 2, 5];
@@ -58,7 +75,7 @@ export function smsText(touch, names, link, kind = "") {
 
 function holdPost(chatId, sendAt) {
   return [
-    `${TAG} ![:Team](${chatId}) This loan is clear to close. The client survey text goes out after **${centralWhen(sendAt)} CT** (up to 3 texts over ${cadence()[2]} days) unless someone opts it out.`,
+    `${TAG} ![:Team](${chatId}) This loan is clear to close. The client survey text goes out after **${centralWhen(sendAt)} CT** (the day after closing; up to 3 texts over ${cadence()[2]} days) unless someone opts it out. If closing moves, the send moves with it.`,
     ``,
     `To stop it, reply in this chat with one of:`,
     `**OPT OUT 1**: client asked not to be contacted`,
@@ -264,7 +281,7 @@ export async function isDpaSecond(loan) {
 }
 
 // ---------- Sweep ----------
-const FIELDS = `Id, OwnerId, MtgPlanner_CRM__Loan_1st_TD__c, Borrower_Cell_LOS__c, Co_Borrower_Cell_LOS__c,
+const FIELDS = `Id, OwnerId, Name, MtgPlanner_CRM__Closing_Date__c, MtgPlanner_CRM__Loan_1st_TD__c, Borrower_Cell_LOS__c, Co_Borrower_Cell_LOS__c,
   Borrower_First_Name__c, MtgPlanner_CRM__Borrower_First_Name__c, Co_Borrower_Name_LOS__c, ${F.state},
   MtgPlanner_CRM__Borrower_Name__r.FirstName, MtgPlanner_CRM__Borrower_Name__r.LastName,
   Jungo_LOS_S__Coborrower__r.FirstName, Jungo_LOS_S__Coborrower__r.LastName,
@@ -304,15 +321,20 @@ export default async () => {
         stats.dpaSkipped++;
         continue;
       }
-      const sendAt = new Date(Date.now() + holdMs);
+      const sendAt = firstSendAt(loan, holdMs);
       const chatId = await findLoanChat(loan.MtgPlanner_CRM__Loan_1st_TD__c);
       let postId = null;
       if (chatId) postId = (await postToChat(chatId, holdPost(chatId, sendAt)))?.id || null;
-      else await task(loan, "Survey goes out in 24 hours",
+      else await task(loan, `Survey goes out ${centralWhen(sendAt)} CT`,
         `No RingCentral chat was found for this loan number, so the team wasn't asked in chat. To stop the survey texts, set Survey Opt-Out Reason on this loan before ${centralWhen(sendAt)} CT.`);
       const token = crypto.randomBytes(16).toString("hex");
       await updateLoan(loan.Id, { [F.state]: fmtState({ token, chatId, postId, sendAfter: sendAt.getTime(), touches: 0 }) });
       stats.checkIns++;
+      // Heads-up to Ethan's cell: chat posts appear as him, so RingCentral never notifies him of them.
+      if (process.env.ALERT_SMS_TO) {
+        const name = String(loan.Name || "").split(" - ")[0] || `loan ${loan.MtgPlanner_CRM__Loan_1st_TD__c}`;
+        await sendSms(process.env.ALERT_SMS_TO, `Survey check-in: ${name} (loan ${loan.MtgPlanner_CRM__Loan_1st_TD__c}). First survey text goes out ${centralWhen(sendAt)} CT${loan.MtgPlanner_CRM__Closing_Date__c ? ", the day after closing" : ""}. To stop it, reply OPT OUT 1-5 in ${chatId ? "the loan's RingCentral chat" : "Jungo (Survey Opt-Out Reason); no loan chat was found"}.`).catch(() => {});
+      }
     } catch { stats.errors++; }
   }
 
@@ -327,9 +349,20 @@ export default async () => {
       if (!st || st.touches === "X" || st.touches >= 3) continue;
       loan._st = st;
       if (st.chatId && st.postId) {
-        const since = new Date(st.sendAfter - holdMs - 60e3).toISOString();
+        let since = new Date(st.sendAfter - holdMs - 60e3).toISOString();
+        try { const hp = await getPost(st.chatId, st.postId); if (hp && hp.creationTime) since = new Date(Date.parse(hp.creationTime) - 60e3).toISOString(); } catch {}
         const cmd = parseCommand(await postsSince(st.chatId, since), st.postId);
         if (cmd && cmd.type === "optout") { await recordOptOut(loan, cmd); stats.optedOut++; continue; }
+      }
+      // Before the first text: follow the closing date if it moved later.
+      if (st.touches === 0 && st.kind !== "PC") {
+        const after = dayAfterClosing(loan.MtgPlanner_CRM__Closing_Date__c);
+        if (after && after.getTime() > st.sendAfter) {
+          await updateLoan(loan.Id, { [F.state]: fmtState({ ...st, sendAfter: after.getTime() }) });
+          st.sendAfter = after.getTime();
+          loan[F.state] = fmtState(st);
+          await chatNote(loan, `Closing moved, so the survey text now goes out after **${centralWhen(after)} CT**.`);
+        }
       }
       const dueAt = st.sendAfter + days[st.touches] * 864e5;
       if (Date.now() < dueAt) continue;

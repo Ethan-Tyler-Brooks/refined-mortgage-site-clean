@@ -110,6 +110,10 @@ export function postToChat(chatId, text) {
 }
 
 // Posts in a chat created at/after `sinceIso`, oldest first.
+export async function getPost(chatId, postId) {
+  return rc(chatJwt(), `/team-messaging/v1/chats/${chatId}/posts/${postId}`);
+}
+
 export async function postsSince(chatId, sinceIso) {
   const since = Date.parse(sinceIso);
   const out = [];
