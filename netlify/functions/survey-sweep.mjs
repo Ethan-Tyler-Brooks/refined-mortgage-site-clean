@@ -194,15 +194,27 @@ async function sendTouch(loan, touch) {
 // (refreshes about every 48h on the free plan). Env: FEATURABLE_WIDGET_ID,
 // SURVEY_GOOGLE_REMINDER_DAYS (default 3).
 const norm = (x) => String(x || "").toLowerCase().normalize("NFD").replace(/[^a-z ]/g, " ").trim().split(/\s+/).filter(Boolean);
-export function matchReview(reviews, persons, sinceMs) {
+// Common short forms, so "Deb Szablewski" matches Deborah.
+const NICK = { deb: "deborah", debbie: "deborah", liz: "elizabeth", beth: "elizabeth", betsy: "elizabeth", mike: "michael", matt: "matthew",
+  chris: "christopher", sam: "samuel", alex: "alexander", ken: "kenneth", kenny: "kenneth", steph: "stephanie", jess: "jessica",
+  pat: "patrick", phil: "philip", dan: "daniel", dave: "david", jim: "james", bob: "robert", rob: "robert", bill: "william", will: "william",
+  tom: "thomas", tony: "anthony", nick: "nicholas", jen: "jennifer", jenny: "jennifer", kate: "katherine", katie: "katherine", ash: "ashley", zack: "zachary" };
+const canon = (n) => NICK[n] || n;
+export function matchReview(reviews, persons, sinceMs, surveyComment = "") {
   let near = null;
+  // Their own survey comment pasted into Google is a sure match, whatever the display name.
+  const sc = norm(surveyComment).join(" ").slice(0, 40);
+  for (const r of reviews) {
+    if (Date.parse(r.createTime) < sinceMs) continue;
+    if (sc.length >= 25 && norm(r.comment || r.text || "").join(" ").includes(sc)) return { type: "match", name: (r.reviewer && r.reviewer.displayName) || "their comment" };
+  }
   for (const r of reviews) {
     if (Date.parse(r.createTime) < sinceMs) continue;
     const a = norm(r.reviewer && r.reviewer.displayName);
     if (!a.length) continue;
-    const af = a[0], al = a[a.length - 1];
+    const af = canon(a[0]), al = a[a.length - 1];
     for (const p of persons) {
-      const pf = norm(p.first)[0], plast = norm(p.last), pl = plast[plast.length - 1];
+      const pf = canon(norm(p.first)[0]), plast = norm(p.last), pl = plast[plast.length - 1];
       if (!pf) continue;
       if (af === pf && pl && (al === pl || plast.includes(al))) return { type: "match", name: r.reviewer.displayName };
       if ((af === pf && (a.length === 1 || (pl && al[0] === pl[0]))) || (pl && al === pl && af[0] === pf[0])) near = near || { type: "near", name: r.reviewer.displayName };
@@ -226,7 +238,7 @@ async function fetchGoogleReviews() {
 }
 
 async function googleStage(stats) {
-  const loans = await query(`SELECT ${FIELDS}, ${F.score} FROM ${LOAN}
+  const loans = await query(`SELECT ${FIELDS}, ${F.score}, ${F.comment} FROM ${LOAN}
     WHERE ${F.score} IN ('8','9','10') AND ${F.reason} = null ${TEST_FILTER}
       AND Survey_Review_Status__c = 'Survey complete; review not yet added'
       AND ${F.state} != null AND (NOT ${F.state} LIKE '%|P') AND (NOT ${F.state} LIKE '%|N')
@@ -240,15 +252,15 @@ async function googleStage(stats) {
     try {
       loan._st = st;
       const persons = people(loan);
-      const m = matchReview(reviews, persons, st.submittedAt - 2 * 864e5);
+      const m = matchReview(reviews, persons, st.submittedAt - 2 * 864e5, loan[F.comment]);
       if (m && m.type === "match") {
-        await updateLoan(loan.Id, { [F.state]: fmtState({ ...st, google: "P" }), Survey_Review_Status__c: "Survey complete; review added to Google" });
+        if (!(await claimLoan(loan.Id, loan[F.state], { [F.state]: fmtState({ ...st, google: "P" }), Survey_Review_Status__c: "Survey complete; review added to Google" }))) continue;
         await chatNote(loan, `Google review **posted** (${m.name}). Thank you!`);
         stats.googleFound++;
         continue;
       }
       if (m && m.type === "near") {
-        await updateLoan(loan.Id, { [F.state]: fmtState({ ...st, google: "N" }) });
+        if (!(await claimLoan(loan.Id, loan[F.state], { [F.state]: fmtState({ ...st, google: "N" }) }))) continue; // one task, even with overlapping runs
         await task(loan, "Google review: possible match, please confirm",
           `A new Google review from "${m.name}" may be from this client. If it is, set Survey/Review Status to "Survey complete; review added to Google". If not, clear the last "|N" from Survey Tracking to allow the Google reminder.`);
         stats.googleNear++;
