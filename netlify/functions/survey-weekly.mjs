@@ -53,6 +53,7 @@ export async function loadRows() {
 
 export default async () => {
   if (process.env.SURVEY_ENABLED !== "true") return new Response("disabled");
+  if (Date.now() < Date.parse("2026-12-17T00:00:00Z")) return new Response("first summary posted by hand 12/11"); // starts 12/18
   const to = Date.now();
   const text = buildSummary(await loadRows(), to - 7 * 864e5, to);
   await postToChat(CHAT(), text);
