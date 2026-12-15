@@ -2,12 +2,13 @@
 //
 // 1. TRIGGER   Loan hits Clear to Close in Jungo (Encompass-synced status
 //              "Clear to Close" or Clear_to_Close_Date__c).
-// 2. CHECK-IN  Post in the loan's RingCentral team chat, @team, asking whether
-//              to opt out. Survey is held 24 hours. Replies:
-//                "OPT OUT <1-5> [note]" -> reason (+ note for Other) saved to
-//                the Loan in Jungo, survey cancelled.
-//                "SEND" -> undoes a chat opt-out. Latest command wins.
-//              Replies are honored at any point in the cadence.
+// 2. CHECK-IN  ONE short post in the loan's RingCentral team chat, @team:
+//              "OK to send? Reply YES, or NO + why." Survey is held 24 hours.
+//                "NO <why>" (or older "OPT OUT <1-5> [note]") -> reason picked
+//                from the why, saved to the Loan in Jungo, survey cancelled.
+//                "YES"/"SEND" -> undoes a chat opt-out. Latest reply wins.
+//              Replies are honored at any point in the cadence. No follow-up
+//              posts go to the thread (Ethan, 12/15/2026); outcomes are Jungo Tasks.
 // 3. CADENCE   After the hold, text the borrowers from 414-488-0438.
 //              Two borrowers with an existing group thread -> one group text.
 //              Otherwise -> individual text to each borrower.
@@ -28,7 +29,8 @@ export const config = { schedule: "7 * * * *" };
 const SITE = "https://www.ethanbrooks.mortgage";
 const MAX_NEW_PER_RUN = 10;
 const MAX_SENDS_PER_RUN = 6; // keeps each run short
-const TAG = "[Survey]";
+const TAG = "📋";
+const OLD_TAG = "[Survey]"; // posts from before 12/15/2026
 
 export const REASONS = Object.fromEntries(REASON_VALUES.map((v, i) => [i + 1, v]));
 
@@ -73,41 +75,39 @@ export function smsText(touch, names, link, kind = "") {
   return `${hi}last note from me on this. If you have a minute, I'd love to hear how we did: ${link} Thank you for trusting us with your home loan!`;
 }
 
+// One short line (Ethan, 12/15/2026: team found the long post noisy). The send
+// time still follows the closing date; it just isn't spelled out in chat.
 function holdPost(chatId, sendAt) {
-  return [
-    `${TAG} ![:Team](${chatId}) This loan is clear to close. The client survey text goes out after **${centralWhen(sendAt)} CT** (the day after closing; up to 3 texts over ${cadence()[2]} days) unless someone opts it out. If closing moves, the send moves with it.`,
-    ``,
-    `To stop it, reply in this chat with one of:`,
-    `**OPT OUT 1**: client asked not to be contacted`,
-    `**OPT OUT 2**: active complaint or dispute`,
-    `**OPT OUT 3**: hostile or abusive conduct`,
-    `**OPT OUT 4**: compliance or legal hold`,
-    `**OPT OUT 5 your note**: other (your note is saved to the loan in Jungo)`,
-    ``,
-    `No reply = it sends. Changed your mind? Reply **SEND**.`,
-    `_Opt out for conduct, disputes, or do-not-contact, not because a client might score us low._`,
-  ].join("\n");
+  return `${TAG} ![:Team](${chatId}) Client survey goes out after closing. OK to send? Reply YES, or NO + why.`;
 }
 
 // Latest command in the replies wins. null | {type:"send"} | {type:"optout", code, note}
+// Answers: YES / SEND -> send. NO + why (or the older OPT OUT 1-5 [note]) -> opt out,
+// with the reason picked from the "why". Casual "no worries / no problem" chatter is ignored.
+const CASUAL_NO = /^no\s*(worries|worry|problem|prob|probs|rush|need|biggie|clue|idea|way|luck|word|news|change|changes|update|updates|issue|issues|response|reply|answer|one|more|longer|thanks|thank)\b/i;
+function reasonCode(note) {
+  if (/do not contact|dnc|asked not|don'?t contact|no contact|not be contacted/i.test(note)) return 1;
+  if (/complain|dispute|upset|unhappy|angry|mad\b/i.test(note)) return 2;
+  if (/hostile|abusive|threat|rude/i.test(note)) return 3;
+  if (/compliance|legal|attorney|lawyer|lawsuit/i.test(note)) return 4;
+  return 5;
+}
 export function parseCommand(posts, holdPostId) {
   let cmd = null;
   for (const p of posts) {
     if (p.id === holdPostId) continue;
-    const text = String(p.text || "").replace(/\*|_/g, "").trim();
-    if (!text || text.startsWith(TAG)) continue;
-    const m = text.match(/\bopt[\s-]?out\b[\s:\-–—#]*([1-5])?[\s:\-–—.)]*([\s\S]*)$/i);
+    let text = String(p.text || "").replace(/\*|_/g, "").trim();
+    if (!text || text.startsWith(TAG) || text.startsWith(OLD_TAG)) continue;
+    text = text.replace(/^(!\[:[^\]]*\]\([^)]*\)[\s,]*)+/, "").trim(); // drop leading @mentions
+    const m = text.match(/\bopt[\s-]?out\b[\s:\-\u2013\u2014#]*([1-5])?[\s:\-\u2013\u2014.)]*([\s\S]*)$/i);
+    const no = !m && !CASUAL_NO.test(text) && text.match(/^(?:no|nope|skip|don'?t send|do not send)\b[\s,:.!\-\u2013\u2014]*([\s\S]*)$/i);
     if (m) {
-      let code = m[1] ? Number(m[1]) : 5;
       const note = (m[2] || "").trim();
-      if (!m[1]) {
-        if (/do not contact|dnc|asked not|don'?t contact/i.test(note)) code = 1;
-        else if (/complain|dispute/i.test(note)) code = 2;
-        else if (/hostile|abusive|threat|rude/i.test(note)) code = 3;
-        else if (/compliance|legal|attorney|lawyer/i.test(note)) code = 4;
-      }
-      cmd = { type: "optout", code, note: note.slice(0, 1000) };
-    } else if (/^send\b/i.test(text)) {
+      cmd = { type: "optout", code: m[1] ? Number(m[1]) : reasonCode(note), note: note.slice(0, 1000) };
+    } else if (no) {
+      const note = (no[1] || "").replace(/^(because|bc|b\/c|since)\s+/i, "").trim();
+      cmd = { type: "optout", code: reasonCode(note), note: (note || "no reason given").slice(0, 1000) };
+    } else if (/^(yes|yep|yeah|send|ok|okay|go ahead)\b/i.test(text)) {
       cmd = { type: "send" };
     }
   }
@@ -118,7 +118,9 @@ export function parseCommand(posts, holdPostId) {
 async function task(loan, subject, description, priority = "Normal", status = "Not Started") {
   await createTask({ WhatId: loan.Id, OwnerId: loan.OwnerId, Priority: priority, Status: status, Subject: subject, Description: description, ActivityDate: today() });
 }
-const chatNote = (loan, text) => (loan._st && loan._st.chatId ? postToChat(loan._st.chatId, `${TAG} ${text}`).catch(() => {}) : null);
+// Ethan (12/15/2026): no follow-up posts in the loan thread after the one check-in.
+// Outcomes are still logged as Jungo Tasks / Survey fields.
+const chatNote = () => null;
 
 async function recordOptOut(loan, cmd) {
   const reason = REASONS[cmd.code];
@@ -345,7 +347,7 @@ export default async () => {
       // Heads-up to Ethan's cell: chat posts appear as him, so RingCentral never notifies him of them.
       if (process.env.ALERT_SMS_TO) {
         const name = String(loan.Name || "").split(" - ")[0] || `loan ${loan.MtgPlanner_CRM__Loan_1st_TD__c}`;
-        await sendSms(process.env.ALERT_SMS_TO, `Survey check-in: ${name} (loan ${loan.MtgPlanner_CRM__Loan_1st_TD__c}). First survey text goes out ${centralWhen(sendAt)} CT${loan.MtgPlanner_CRM__Closing_Date__c ? ", the day after closing" : ""}. To stop it, reply OPT OUT 1-5 in ${chatId ? "the loan's RingCentral chat" : "Jungo (Survey Opt-Out Reason); no loan chat was found"}.`).catch(() => {});
+        await sendSms(process.env.ALERT_SMS_TO, `Survey check-in: ${name}. Texts go out ${centralWhen(sendAt)} CT. To stop, reply NO + why ${chatId ? "in the loan chat" : "in Jungo (Survey Opt-Out Reason); no loan chat found"}.`).catch(() => {});
       }
     } catch { stats.errors++; }
   }
