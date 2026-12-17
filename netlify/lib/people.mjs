@@ -37,10 +37,33 @@ function tidy(s) {
   return t.toLowerCase().replace(/(^|[\s-])([a-z])/g, (m, a, b) => a + b.toUpperCase());
 }
 
+// Titles (Ethan, 12/17/2026): pastors and doctors are greeted as
+// "Pastor Chris Johnson" / "Dr. Amy Smith": title + preferred first + last.
+// In Jungo the Preferred Name should hold that full form. This also repairs
+// short entries ("Pastor", "Pastor Mark", "Pastor/Jim") and a Dr./Pastor Salutation.
+const TITLES = { pastor: "Pastor", dr: "Dr.", doctor: "Dr." };
+const titleOf = (w) => TITLES[String(w || "").toLowerCase().replace(/\.$/, "")] || "";
+const firstWord = (s) => tidy(String(s || "").trim().split(/\s+/)[0]);
+
 // The name a Contact goes by: preferred name first, else legal first name.
 export function greetName(contact) {
   if (!contact) return "";
-  return tidy(contact.Preferred_Name__c) || tidy(String(contact.FirstName || "").trim().split(/\s+/)[0]);
+  const pref = tidy(contact.Preferred_Name__c), legal = firstWord(contact.FirstName), last = tidy(contact.LastName);
+  const words = pref.split(/[\s/]+/).filter(Boolean);
+  const title = titleOf(words[0]) || titleOf(contact.Salutation);
+  if (!title) return pref || legal;
+  const rest = titleOf(words[0]) ? words.slice(1) : words;
+  if (rest.length >= 2) return [title, ...rest].join(" ");            // already "Title First Last"
+  // One word after the title: a first name, unless it is (a spelling of) the last name.
+  const isLast = rest[0] && last && rest[0].slice(0, 3).toLowerCase() === last.slice(0, 3).toLowerCase();
+  const first = rest[0] && !isLast ? rest[0] : legal;
+  return [title, first, last].filter(Boolean).join(" ");
+}
+
+// First name only, no title (for matching Google reviewer names).
+function plainPreferred(contact) {
+  const words = tidy(contact.Preferred_Name__c).split(/[\s/]+/).filter(Boolean);
+  return titleOf(words[0]) ? words[1] || "" : words[0] || "";
 }
 
 // Distinct Contacts linked to the loan, borrower first. The two co-borrower
@@ -131,7 +154,7 @@ export function reviewPersons(loan) {
   for (const c of loanContacts(loan)) {
     const last = String(c.LastName || "");
     const legal = tidy(String(c.FirstName || "").trim().split(/\s+/)[0]);
-    const pref = tidy(String(c.Preferred_Name__c || "").trim().split(/\s+/)[0]);
+    const pref = plainPreferred(c);
     if (legal) out.push({ first: legal, last });
     if (pref && pref.toLowerCase() !== legal.toLowerCase()) out.push({ first: pref, last });
   }

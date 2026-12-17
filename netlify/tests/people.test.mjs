@@ -92,3 +92,21 @@ test("helpers", () => {
   assert.equal(joinNames(["A", "B", "C"]), "A, B & C");
   assert.deepEqual(reviewPersons(loan()).map((p) => p.first), ["Patricia", "Pat", "Samantha", "Sami"]);
 });
+
+test("titles: Pastor / Dr. get title + preferred first + last", () => {
+  const c = (o) => ({ FirstName: "Christopher", LastName: "Doe", ...o });
+  assert.equal(greetName(c({ Preferred_Name__c: "Pastor Chris Doe" })), "Pastor Chris Doe");
+  assert.equal(greetName(c({ Preferred_Name__c: "Pastor" })), "Pastor Christopher Doe");
+  assert.equal(greetName(c({ Preferred_Name__c: "Pastor Chris" })), "Pastor Chris Doe");
+  assert.equal(greetName(c({ Preferred_Name__c: "Pastor/Chris" })), "Pastor Chris Doe");
+  assert.equal(greetName(c({ Preferred_Name__c: "Pastor Do" , LastName: "Doe" })), "Pastor Do Doe");
+  assert.equal(greetName(c({ Preferred_Name__c: "Pastor Doee" })), "Pastor Christopher Doe"); // misspelled last name
+  assert.equal(greetName(c({ Salutation: "Dr.", FirstName: "Amy Lynn", Preferred_Name__c: null })), "Dr. Amy Doe");
+  assert.equal(greetName(c({ Salutation: "dr", Preferred_Name__c: "Chris" })), "Dr. Chris Doe");
+  assert.equal(greetName(c({ Salutation: "Mr.", Preferred_Name__c: "Chris" })), "Chris");
+  assert.equal(greetName(c({ Preferred_Name__c: "Drew" })), "Drew");
+  const l = loan({ MtgPlanner_CRM__Borrower_Name__r: { ...pat, Preferred_Name__c: "Pastor Pat Doe" } });
+  assert.ok(smsText(1, planTexts(l).sends[0].names, "L").startsWith("Hi Pastor Pat Doe, "));
+  assert.ok(safeToSend(planTexts(l).sends[0], l));
+  assert.deepEqual(reviewPersons(l).map((p) => p.first).slice(0, 2), ["Patricia", "Pat"]);
+});
