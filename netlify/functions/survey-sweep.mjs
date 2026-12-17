@@ -12,6 +12,10 @@
 // 3. CADENCE   After the hold, text the borrowers from 414-488-0438.
 //              Two borrowers with an existing group thread -> one group text.
 //              Otherwise -> individual text to each borrower.
+//              Greetings use each person's preferred name and are built from
+//              the Contact that owns the destination number; borrowers who
+//              share a number get one text greeting both. A number no linked
+//              Contact owns is not texted (Ethan is flagged). See lib/people.mjs.
 //              3 touches (default days 0, 2, 5 after the hold); stops as soon
 //              as the survey is submitted or the loan is opted out.
 //
@@ -22,7 +26,8 @@
 // SURVEY_CADENCE_DAYS (default "0,2,5").
 import crypto from "node:crypto";
 import { query, updateLoan, claimLoan, createTask, LOAN, F, REASON_VALUES, parseState, fmtState } from "../lib/salesforce.mjs";
-import { sendSms, toE164, hasGroupThread, findLoanChat, postToChat, postsSince, getPost } from "../lib/ringcentral.mjs";
+import { planTexts, safeToSend, joinNames, last10, reviewPersons, PEOPLE_FIELDS } from "../lib/people.mjs";
+import { sendSms, hasGroupThread, findLoanChat, postToChat, postsSince, getPost } from "../lib/ringcentral.mjs";
 
 export const config = { schedule: "7 * * * *" };
 
@@ -35,7 +40,6 @@ const OLD_TAG = "[Survey]"; // posts from before 12/15/2026
 export const REASONS = Object.fromEntries(REASON_VALUES.map((v, i) => [i + 1, v]));
 
 const today = () => new Date().toISOString().slice(0, 10);
-const first = (s) => String(s || "").trim().split(/\s+/)[0] || "";
 
 function centralHour() {
   return Number(new Intl.DateTimeFormat("en-US", { hour: "numeric", hour12: false, timeZone: "America/Chicago" }).format(new Date()));
@@ -67,8 +71,8 @@ function cadence() {
 
 // ---------- Copy (needs Fairway review) ----------
 export function smsText(touch, names, link, kind = "") {
-  const hi = names.length === 2 ? `Hi ${names[0]} and ${names[1]}, ` : names[0] ? `Hi ${names[0]}, ` : "Hi, ";
-  const you = names.length === 2 ? "one of you" : "you";
+  const hi = names.length ? `Hi ${joinNames(names)}, ` : "Hi, ";
+  const you = names.length >= 2 ? "one of you" : "you";
   if (touch === 1 && kind === "PC") return `${hi}it's Ethan Brooks with Refined Mortgage Group! Hope all is well at home. Would ${you} take 60 seconds to tell us how we did on your loan? We'd love to hear from you! ${link}`;
   if (touch === 1) return `${hi}it's Ethan Brooks with Refined Mortgage Group. You're clear to close! Would ${you} take 60 seconds to tell us how we did? ${link}`;
   if (touch === 2) return `${hi}quick reminder from Ethan Brooks: your feedback on your loan experience takes about a minute and really helps our team. ${link}`;
@@ -134,39 +138,59 @@ async function recordOptOut(loan, cmd) {
   await chatNote(loan, `Got it. Survey **opted out**: ${reason}${note ? ` (“${note}”)` : ""}. Saved to the loan in Jungo.${loan._st.touches ? " No more texts will go out." : ""}`);
 }
 
-// Who gets texted and how. Returns [{ to: string|string[], names: string[] }]
-// Borrower / co-borrower names. The Encompass-synced co-borrower name field is
-// usually blank, so prefer the linked Contacts.
-const cap = (x) => (x ? x.charAt(0).toUpperCase() + x.slice(1).toLowerCase() : "");
-function people(loan) {
-  const b = loan.MtgPlanner_CRM__Borrower_Name__r || {};
-  const c = loan.Jungo_LOS_S__Coborrower__r || loan.Co_Borrower__r || {};
-  const coName = String(loan.Co_Borrower_Name_LOS__c || "").trim().split(/\s+/);
-  return [
-    { first: cap(first(loan.Borrower_First_Name__c || loan.MtgPlanner_CRM__Borrower_First_Name__c || b.FirstName)), last: String(b.LastName || "") },
-    { first: cap(first(c.FirstName || coName[0])), last: String(c.LastName || (coName.length > 1 ? coName[coName.length - 1] : "")) },
-  ];
+// Names for matching Google reviews (legal and preferred first names).
+const people = (loan) => reviewPersons(loan);
+
+// Who gets texted and how. All naming and number-matching rules live in
+// lib/people.mjs (preferred name, one text per number, verified owner).
+// Returns { sends: [{ to: string[], names: string[], contactIds }], blocked: string[], none }
+async function recipients(loan) {
+  const solo = planTexts(loan);
+  if (solo.sends.length === 2 && !solo.blocked.length) {
+    const nums = solo.sends.flatMap((s) => s.to);
+    if (await hasGroupThread(nums)) return planTexts(loan, { group: true });
+  }
+  return solo;
 }
 
-async function recipients(loan) {
-  const b1 = toE164(loan.Borrower_Cell_LOS__c);
-  let b2 = toE164(loan.Co_Borrower_Cell_LOS__c);
-  if (b2 === b1) b2 = null;
-  const [p1, p2] = people(loan);
-  const n1 = p1.first, n2 = p2.first;
-  if (b1 && b2) {
-    if (await hasGroupThread([b1, b2])) return [{ to: [b1, b2], names: [n1, n2].filter(Boolean) }];
-    return [{ to: b1, names: [n1] }, { to: b2, names: [n2] }];
+// Sends one message to everyone on the loan. Each text is re-checked right
+// before it leaves: the greeted names must belong to Contacts who own the
+// destination number, and no number is texted twice. Anything that fails is
+// held, never sent with a guess.
+async function deliver(loan, textFor) {
+  const plan = await recipients(loan);
+  const sent = [], failed = [], held = [...plan.blocked];
+  let ok = 0;
+  for (const g of plan.sends) {
+    if (!safeToSend(g, loan, sent)) { held.push(...g.to); continue; }
+    sent.push(...g.to.map(last10)); // counted even if the send errors: never retry a number in the same run
+    try { await sendSms(g.to.length === 1 ? g.to[0] : g.to, textFor(g.names)); ok++; }
+    catch { failed.push(g.to.length > 1 ? "group text" : g.to[0].slice(-4)); }
   }
-  if (b1) return [{ to: b1, names: [n1] }];
-  if (b2) return [{ to: b2, names: [n2] }];
-  return [];
+  return { plan, ok, failed, held, group: plan.sends.length === 1 && plan.sends[0].to.length > 1 };
+}
+
+// A number was held because no linked Contact owns it. Jungo Task + a text to
+// Ethan's cell (he doesn't work from Jungo tasks). Last 4 digits only.
+async function flagHeld(loan, held, what) {
+  if (!held.length) return;
+  const name = String(loan.Name || "").split(" - ")[0] || `loan ${loan.MtgPlanner_CRM__Loan_1st_TD__c || "?"}`;
+  const tails = held.map((n) => n.slice(-4)).join(", ");
+  await task(loan, `${what} held: cell not on a linked contact`,
+    `No text went to the cell ending ${tails}: no Borrower/Co-Borrower Contact linked to this loan has that number, so the greeting name couldn't be verified. Link the right Contact to the loan (or add the mobile to it) and the next text will go out normally.`, "High");
+  if (process.env.ALERT_SMS_TO) {
+    await sendSms(process.env.ALERT_SMS_TO, `${what} held for ${name}: cell ending ${tails} isn't on a linked contact in Jungo, so nothing was sent there. Fix the contact link and the next text goes out.`).catch(() => {});
+  }
 }
 
 async function sendTouch(loan, touch) {
   const st = loan._st;
-  const groups = await recipients(loan);
-  if (!groups.length) {
+  // Rule: a DPA 2nd is the same loan as its 1st. Never text from both records.
+  if (touch === 1 && (await isDpaSecond(loan))) {
+    await updateLoan(loan.Id, { [F.state]: "DPA2|X" });
+    return "skipped";
+  }
+  if (planTexts(loan).none) {
     await updateLoan(loan.Id, { [F.state]: fmtState({ ...st, touches: "X" }), Survey_Review_Status__c: "Survey incomplete" });
     await task(loan, "Survey not sent: no valid borrower cell",
       "No valid Borrower or Co-Borrower Cell (LOS). Fix the number in Encompass, then clear the Survey Tracking field on this loan to restart.");
@@ -176,17 +200,13 @@ async function sendTouch(loan, touch) {
   // Claim the touch BEFORE sending (atomic vs. overlapping runs) so nothing double-texts.
   if (!(await claimLoan(loan.Id, loan[F.state], { [F.state]: fmtState({ ...st, touches: touch }), Survey_Review_Status__c: "Survey incomplete" }))) return "claimed";
   const link = `${SITE}/feedback/?t=${st.token}`;
-  let ok = 0;
-  const failed = [];
-  for (const g of groups) {
-    try { await sendSms(g.to, smsText(touch, g.names, link, st.kind)); ok++; }
-    catch { failed.push(Array.isArray(g.to) ? "group text" : g.to.slice(-4)); }
-  }
+  const { plan, ok, failed, held, group } = await deliver(loan, (names) => smsText(touch, names, link, st.kind));
+  await flagHeld(loan, held, `Survey text ${touch} of 3`);
   if (failed.length) {
     await task(loan, `Survey text ${touch} of 3 failed`,
       `RingCentral rejected ${failed.length} send(s) (${failed.join(", ")}; last 4 digits shown). The borrower may have replied STOP, or the number can't take texts. The cadence continues on schedule for anyone else.`);
   }
-  const how = groups.length === 1 && Array.isArray(groups[0].to) ? "group text to both borrowers" : groups.length === 2 ? "individual texts to both borrowers" : "text to the borrower";
+  const how = group ? "group text to both borrowers" : plan.sends.length === 2 ? "individual texts to both borrowers" : "text to the borrower";
   if (ok) await chatNote(loan, `Survey text **${touch} of 3** sent (${how}).`);
   return ok ? "sent" : "failed";
 }
@@ -226,7 +246,7 @@ export function matchReview(reviews, persons, sinceMs, surveyComment = "") {
 }
 
 export function googleReminderText(names, link) {
-  const hi = names.length === 2 ? `Hi ${names[0]} and ${names[1]}, ` : names[0] ? `Hi ${names[0]}, ` : "Hi, ";
+  const hi = names.length ? `Hi ${joinNames(names)}, ` : "Hi, ";
   return `${hi}thanks again for the kind words! If you have a minute, a Google review helps other Wisconsin families find us: ${link}`;
 }
 
@@ -270,11 +290,10 @@ async function googleStage(stats) {
       }
       if (st.google === "R" || Date.now() < st.submittedAt + waitMs) continue;
       if (Date.now() > st.submittedAt + 30 * 864e5) continue; // too old to remind
-      const groups = await recipients(loan);
       if (!(await claimLoan(loan.Id, loan[F.state], { [F.state]: fmtState({ ...st, google: "R" }) }))) continue; // claim first: never double-text
       const link = `${SITE}/feedback/?t=${st.token}`;
-      let ok = 0;
-      for (const g of groups) { try { await sendSms(g.to, googleReminderText(g.names, link)); ok++; } catch {} }
+      const { ok, held } = await deliver(loan, (names) => googleReminderText(names, link));
+      await flagHeld(loan, held, "Google review reminder");
       if (ok) { await chatNote(loan, "Google review **reminder** sent (not posted yet after 3 days)."); stats.googleReminders++; }
     } catch { stats.errors++; }
   }
@@ -295,11 +314,9 @@ export async function isDpaSecond(loan) {
 }
 
 // ---------- Sweep ----------
-const FIELDS = `Id, OwnerId, Name, MtgPlanner_CRM__Closing_Date__c, MtgPlanner_CRM__Loan_1st_TD__c, Borrower_Cell_LOS__c, Co_Borrower_Cell_LOS__c,
-  Borrower_First_Name__c, MtgPlanner_CRM__Borrower_First_Name__c, Co_Borrower_Name_LOS__c, ${F.state},
-  MtgPlanner_CRM__Borrower_Name__r.FirstName, MtgPlanner_CRM__Borrower_Name__r.LastName,
-  Jungo_LOS_S__Coborrower__r.FirstName, Jungo_LOS_S__Coborrower__r.LastName,
-  Co_Borrower__r.FirstName, Co_Borrower__r.LastName`;
+const FIELDS = `Id, OwnerId, Name, MtgPlanner_CRM__Closing_Date__c, MtgPlanner_CRM__Loan_1st_TD__c, ${F.state},
+  MtgPlanner_CRM__Loan_Program_1st_TD__c, MtgPlanner_CRM__Borrower_Name__c, MtgPlanner_CRM__Property_Address__c,
+  ${PEOPLE_FIELDS}`;
 const REASON_LIST = REASON_VALUES.map((v) => `'${v}'`).join(",");
 // SURVEY_TEST_LOAN_IDS (optional, comma-separated Loan record Ids): when set,
 // the sweep touches ONLY those loans. Used for safe testing; remove to go live.
@@ -322,7 +339,7 @@ export default async () => {
   const stats = { checkIns: 0, optedOut: 0, touches: 0, skipped: 0, googleFound: 0, googleNear: 0, googleReminders: 0, dpaSkipped: 0, errors: 0 };
 
   // 1-2. New Clear to Close -> @team check-in, start the 24-hour hold.
-  const fresh = await query(`SELECT ${FIELDS}, MtgPlanner_CRM__Loan_Program_1st_TD__c, MtgPlanner_CRM__Borrower_Name__c, MtgPlanner_CRM__Property_Address__c FROM ${LOAN}
+  const fresh = await query(`SELECT ${FIELDS} FROM ${LOAN}
     WHERE ${ELIGIBLE} AND ${F.state} = null
       AND (Clear_to_Close_Date__c >= ${start}
            OR (MtgPlanner_CRM__Status__c = 'Clear to Close' AND LastModifiedDate >= ${start}T00:00:00Z))

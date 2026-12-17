@@ -1,11 +1,14 @@
 // /api/survey
 //   GET  ?t=TOKEN               -> { ok, firstName, completed, score?, comment? }
+//        firstName = preferred name(s) of everyone the link was texted to,
+//        e.g. "Pat" or "Pat & Sam" (both borrowers share one link).
 //   POST { t, score, comment }  -> writes score/comment to the Loan in Jungo
 // Every response is also logged as a completed Task with the full comment.
 // Low scores (0-8) create a High-priority Task for the loan owner and,
 // Every response texts ALERT_SMS_TO the client's name, score and full comment.
 import { query, updateLoan, createTask, LOAN, F, parseState, fmtState } from "../lib/salesforce.mjs";
 import { sendSms } from "../lib/ringcentral.mjs";
+import { greetingForLoan, whoOnLoan, loanContacts, PEOPLE_FIELDS } from "../lib/people.mjs";
 
 export const config = { path: "/api/survey" };
 
@@ -17,8 +20,8 @@ const json = (body, status = 200) =>
 async function findLoan(t) {
   if (!TOKEN_RE.test(t || "")) return null; // hex only, so safe inside LIKE
   const rows = await query(
-    `SELECT Id, OwnerId, ${F.score}, ${F.comment}, ${F.state}, Borrower_First_Name__c, MtgPlanner_CRM__Borrower_First_Name__c,
-       Name, MtgPlanner_CRM__Loan_1st_TD__c, MtgPlanner_CRM__Borrower_Name__r.Name, Jungo_LOS_S__Coborrower__r.Name, Co_Borrower__r.Name
+    `SELECT Id, OwnerId, ${F.score}, ${F.comment}, ${F.state},
+       Name, MtgPlanner_CRM__Loan_1st_TD__c, ${PEOPLE_FIELDS}
      FROM ${LOAN} WHERE ${F.state} LIKE '${t}|%' LIMIT 1`
   );
   return rows[0] || null;
@@ -29,7 +32,7 @@ export default async (req) => {
     if (req.method === "GET") {
       const loan = await findLoan(new URL(req.url).searchParams.get("t"));
       if (!loan) return json({ ok: false }, 404);
-      const first = (loan.Borrower_First_Name__c || loan.MtgPlanner_CRM__Borrower_First_Name__c || "").trim().split(/\s+/)[0];
+      const first = greetingForLoan(loan); // preferred names; blank (generic greeting) if unverified
       const done = loan[F.score] != null;
       // Completed surveys reopen in "share" mode (used by the Google reminder text).
       return json({ ok: true, firstName: first || null, completed: done,
@@ -63,9 +66,8 @@ export default async (req) => {
       });
       // Every response: text Ethan who it was and everything they wrote (per Ethan).
       if (process.env.ALERT_SMS_TO) {
-        const b = (loan.MtgPlanner_CRM__Borrower_Name__r || {}).Name;
-        const c = (loan.Jungo_LOS_S__Coborrower__r || loan.Co_Borrower__r || {}).Name;
-        const who = [b, c && c !== b ? c : null].filter(Boolean).join(" & ") || String(loan.Name || "").split(" - ")[0] || "Unknown client";
+        const who = whoOnLoan(loan) || String(loan.Name || "").split(" - ")[0] || "Unknown client";
+        const c = loanContacts(loan).length > 1;
         const said = comment ? `"${comment.length > 700 ? comment.slice(0, 697) + "..." : comment}"` : "(no comment left)";
         const msg = `${low ? "⚠️ " : ""}Survey ${score}/10 from ${who}${c ? " (one of them)" : ""}, loan ${loan.MtgPlanner_CRM__Loan_1st_TD__c || "?"}:\n${said}${low ? "\nFollow-up task is in Jungo." : ""}`;
         await sendSms(process.env.ALERT_SMS_TO, msg).catch(() => {});

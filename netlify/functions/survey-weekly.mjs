@@ -5,6 +5,7 @@
 // defaults to EBMT Production), SURVEY_ENABLED.
 import { query, LOAN, F, parseState } from "../lib/salesforce.mjs";
 import { postToChat } from "../lib/ringcentral.mjs";
+import { whoOnLoan } from "../lib/people.mjs";
 
 export const config = { schedule: "3 21 * * 5" };
 
@@ -36,14 +37,13 @@ export function buildSummary(rows, fromMs, toMs) {
 
 export async function loadRows() {
   const loans = await query(`SELECT Id, Name, ${F.score}, ${F.comment}, ${F.state}, Survey_Review_Status__c,
-      MtgPlanner_CRM__Borrower_Name__r.Name, Jungo_LOS_S__Coborrower__r.Name, Co_Borrower__r.Name,
+      MtgPlanner_CRM__Borrower_Name__r.Id, MtgPlanner_CRM__Borrower_Name__r.Name, Jungo_LOS_S__Coborrower__r.Id, Jungo_LOS_S__Coborrower__r.Name,
+      Co_Borrower__r.Id, Co_Borrower__r.Name,
       (SELECT Description FROM Tasks WHERE Subject LIKE 'Survey%' ORDER BY CreatedDate DESC LIMIT 1)
     FROM ${LOAN} WHERE ${F.score} != null AND ${F.state} LIKE '%|%' ORDER BY LastModifiedDate DESC LIMIT 200`);
   return loans.map((l) => {
     const st = parseState(l[F.state]) || {};
-    const b = (l.MtgPlanner_CRM__Borrower_Name__r || {}).Name;
-    const c = (l.Jungo_LOS_S__Coborrower__r || l.Co_Borrower__r || {}).Name;
-    const who = [b, c && c !== b ? c : null].filter(Boolean).join(" & ") || String(l.Name || "").split(" - ")[0];
+    const who = whoOnLoan(l) || String(l.Name || "").split(" - ")[0];
     const t = l.Tasks && l.Tasks.records && l.Tasks.records[0];
     const full = t && t.Description && t.Description !== "(no comment left)" ? t.Description : l[F.comment] || "";
     const score = Number(l[F.score]);
