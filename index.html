@@ -137,7 +137,8 @@
   }
   .hero-panel::before{content:"";position:absolute;inset:0;background:radial-gradient(circle at 50% 16%,rgba(130,195,65,.24),transparent 62%)}
   .hero-panel::after{content:"";position:absolute;left:16px;right:16px;top:16px;bottom:16px;border:1px solid rgba(130,195,65,.3);border-radius:200px 200px 20px 20px}
-  .hero-cut{position:relative;z-index:2;max-height:610px;width:auto;max-width:104%;filter:drop-shadow(0 26px 34px rgba(19,35,26,.42))}
+  .hero-photo picture{display:contents}
+  .hero-cut{position:relative;z-index:2;max-height:610px;width:auto;height:auto;max-width:104%;filter:drop-shadow(0 26px 34px rgba(19,35,26,.42))}
   .float-badge{
     position:absolute;z-index:3;background:rgba(252,250,245,.93);backdrop-filter:blur(10px);
     border:1px solid var(--line);border-radius:16px;padding:13px 18px;box-shadow:0 22px 46px -18px rgba(19,35,26,.5);
@@ -385,6 +386,7 @@
 <!-- MOBILE MENU -->
 <div class="mobile-menu" id="mmenu">
   <button class="mclose" id="mclose">&times;</button>
+  <a href="/loans/">Loan Programs</a>
   <a href="/resources/">Resources</a>
   <a href="about.html">About</a>
   <a href="#modules">Learn</a>
@@ -392,6 +394,7 @@
   <a href="#reviews">Reviews</a>
   <a href="team.html">Meet the Team</a>
   <a href="blog/">Blog</a>
+  <a href="/agents/">For Agents</a>
   <a href="#process">Process</a>
   <a href="#contact">Contact</a>
   <a href="https://calendly.com/ethan-brooks/15min" class="btn btn-ghost" style="border-color:#82C341;color:#fff">Schedule a Call</a>
@@ -434,7 +437,7 @@
 
       <div class="hero-photo reveal">
         <div class="hero-panel"></div>
-        <img class="hero-cut" src="images/ethan-hero.png" alt="Ethan Brooks, Wisconsin mortgage advisor">
+        <picture><source srcset="images/ethan-hero.webp" type="image/webp"><img class="hero-cut" src="images/ethan-hero.png" alt="Ethan Brooks, Wisconsin mortgage advisor" width="560" height="798" fetchpriority="high" decoding="async"></picture>
         <div class="float-badge fb-reviews">
           <div class="stars" aria-label="5 stars">
             <svg viewBox="0 0 24 24"><path d="M12 2l3 6.5 7 .6-5.3 4.6 1.6 6.8L12 17.5 5.7 20.5l1.6-6.8L2 9.1l7-.6z"/></svg>
@@ -472,7 +475,7 @@
     <div class="story-grid">
       <div class="story-visual reveal">
         <div class="story-photo">
-          <img src="images/ethan-photo-1.jpg" alt="Ethan Brooks">
+          <img src="images/ethan-photo-1.jpg" alt="Ethan Brooks" loading="lazy" decoding="async">
           <div class="story-quote">
             <div class="qmark">&ldquo;</div>
             <p>I think I could do it better myself.</p>
@@ -585,7 +588,7 @@
     <div class="sec-head reveal">
       <span class="eyebrow">Client Reviews</span>
       <h2>Don't take my word for it.</h2>
-      <p>Over 1,000 Wisconsin families have shared their experience working with our team. Here's a sample of what they say on Google.</p>
+      <p>Hundreds of Wisconsin families have shared their experience working with our team. Here's a sample of what they say on Google.</p>
     </div>
     <div class="rev-top reveal">
       <div class="rev-summary">
@@ -623,7 +626,7 @@
     <span class="eyebrow">Home loans across Wisconsin</span>
     <h2 style="font-family:var(--serif);font-weight:400;font-size:clamp(1.9rem,3.6vw,2.7rem);margin:12px 0 26px;color:var(--ink)">Find your loan. Find your city.</h2>
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:30px">
-      <div><h3 style="font-family:var(--serif);font-weight:500;color:var(--forest);margin-bottom:12px"><a href="/loans/">Loan programs</a></h3><div style="display:grid;gap:8px"><a href="/loans/conventional-loan-wisconsin/" style="display:block;padding:12px 16px;background:var(--paper);border:1px solid var(--line);border-radius:12px;font-weight:600;color:var(--forest)">Conventional loans</a><a href="/loans/fha-loan-wisconsin/" style="display:block;padding:12px 16px;background:var(--paper);border:1px solid var(--line);border-radius:12px;font-weight:600;color:var(--forest)">FHA loans</a><a href="/loans/va-loan-wisconsin/" style="display:block;padding:12px 16px;background:var(--paper);border:1px solid var(--line);border-radius:12px;font-weight:600;color:var(--forest)">VA loans</a><a href="/loans/usda-loan-wisconsin/" style="display:block;padding:12px 16px;background:var(--paper);border:1px solid var(--line);border-radius:12px;font-weight:600;color:var(--forest)">USDA loans</a><a href="/loans/wheda-loan-wisconsin/" style="display:block;padding:12px 16px;background:var(--paper);border:1px solid var(--line);border-radius:12px;font-weight:600;color:var(--forest)">WHEDA first-time homebuyer loans</a><a href="/loans/first-time-homebuyer-wisconsin/" style="display:block;padding:12px 16px;background:var(--paper);border:1px solid var(--line);border-radius:12px;font-weight:600;color:var(--forest)">First-time homebuyer programs</a><a href="/loans/refinance-wisconsin/" style="display:block;padding:12px 16px;background:var(--paper);border:1px solid var(--line);border-radius:12px;font-weight:600;color:var(--forest)">Refinancing</a></div></div>
+      <div><h3 style="font-family:var(--serif);font-weight:500;color:var(--forest);margin-bottom:12px"><a href="/loans/">Loan programs</a></h3><div style="display:grid;gap:8px"><a href="/loans/conventional-loan-wisconsin/" style="display:block;padding:12px 16px;background:var(--paper);border:1px solid var(--line);border-radius:12px;font-weight:600;color:var(--forest)">Conventional loans</a><a href="/loans/fha-loan-wisconsin/" style="display:block;padding:12px 16px;background:var(--paper);border:1px solid var(--line);border-radius:12px;font-weight:600;color:var(--forest)">FHA loans</a><a href="/loans/va-loan-wisconsin/" style="display:block;padding:12px 16px;background:var(--paper);border:1px solid var(--line);border-radius:12px;font-weight:600;color:var(--forest)">VA loans</a><a href="/loans/usda-loan-wisconsin/" style="display:block;padding:12px 16px;background:var(--paper);border:1px solid var(--line);border-radius:12px;font-weight:600;color:var(--forest)">USDA loans</a><a href="/loans/wheda-loan-wisconsin/" style="display:block;padding:12px 16px;background:var(--paper);border:1px solid var(--line);border-radius:12px;font-weight:600;color:var(--forest)">WHEDA first-time homebuyer loans</a><a href="/loans/first-time-homebuyer-wisconsin/" style="display:block;padding:12px 16px;background:var(--paper);border:1px solid var(--line);border-radius:12px;font-weight:600;color:var(--forest)">First-time homebuyer programs</a><a href="/loans/refinance-wisconsin/" style="display:block;padding:12px 16px;background:var(--paper);border:1px solid var(--line);border-radius:12px;font-weight:600;color:var(--forest)">Refinancing</a><a href="/loans/bank-statement-loan-wisconsin/" style="display:block;padding:12px 16px;background:var(--paper);border:1px solid var(--line);border-radius:12px;font-weight:600;color:var(--forest)">Bank statement loans (self-employed)</a><a href="/loans/dscr-loan-wisconsin/" style="display:block;padding:12px 16px;background:var(--paper);border:1px solid var(--line);border-radius:12px;font-weight:600;color:var(--forest)">DSCR loans for investors</a><a href="/loans/underwritten-pre-approval-wisconsin/" style="display:block;padding:12px 16px;background:var(--paper);border:1px solid var(--line);border-radius:12px;font-weight:600;color:var(--forest)">Fully underwritten pre-approvals</a><a href="/loans/fast-closing-wisconsin/" style="display:block;padding:12px 16px;background:var(--paper);border:1px solid var(--line);border-radius:12px;font-weight:600;color:var(--forest)">Fast closings and deal rescues</a></div></div>
       <div><h3 style="font-family:var(--serif);font-weight:500;color:var(--forest);margin-bottom:12px"><a href="/mortgage-lender/">Where I lend</a></h3><div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px"><a href="/mortgage-lender/milwaukee-wi/" style="display:block;padding:12px 16px;background:var(--paper);border:1px solid var(--line);border-radius:12px;font-weight:600;color:var(--forest)">Milwaukee, WI</a><a href="/mortgage-lender/wauwatosa-wi/" style="display:block;padding:12px 16px;background:var(--paper);border:1px solid var(--line);border-radius:12px;font-weight:600;color:var(--forest)">Wauwatosa, WI</a><a href="/mortgage-lender/waukesha-wi/" style="display:block;padding:12px 16px;background:var(--paper);border:1px solid var(--line);border-radius:12px;font-weight:600;color:var(--forest)">Waukesha, WI</a><a href="/mortgage-lender/brookfield-wi/" style="display:block;padding:12px 16px;background:var(--paper);border:1px solid var(--line);border-radius:12px;font-weight:600;color:var(--forest)">Brookfield, WI</a><a href="/mortgage-lender/west-allis-wi/" style="display:block;padding:12px 16px;background:var(--paper);border:1px solid var(--line);border-radius:12px;font-weight:600;color:var(--forest)">West Allis, WI</a><a href="/mortgage-lender/racine-wi/" style="display:block;padding:12px 16px;background:var(--paper);border:1px solid var(--line);border-radius:12px;font-weight:600;color:var(--forest)">Racine, WI</a><a href="/mortgage-lender/kenosha-wi/" style="display:block;padding:12px 16px;background:var(--paper);border:1px solid var(--line);border-radius:12px;font-weight:600;color:var(--forest)">Kenosha, WI</a><a href="/mortgage-lender/madison-wi/" style="display:block;padding:12px 16px;background:var(--paper);border:1px solid var(--line);border-radius:12px;font-weight:600;color:var(--forest)">Madison, WI</a></div></div>
     </div>
   </div>
@@ -632,7 +635,7 @@
 <!-- CTA -->
 <section class="cta">
   <div class="wrap">
-    <div class="cta-portrait reveal"><img src="images/ethan-photo-4.jpg" alt="Ethan Brooks"></div>
+    <div class="cta-portrait reveal"><img src="images/ethan-photo-4.jpg" alt="Ethan Brooks" loading="lazy" decoding="async"></div>
     <h2>Happy owner, happy loaner.</h2>
     <p>Let's have a real conversation about your goals — no pressure, no jargon. Just a Wisconsin advisor you can trust, in your corner.</p>
     <div class="cta-actions">
@@ -706,7 +709,7 @@
     <div class="foot-top">
       <div class="foot-brand">
         <a href="/" class="logo">
-          <img src="images/logo-mono.png" alt="Refined Mortgage Group" style="height:46px;width:auto;display:block">
+          <img src="images/logo-mono.png" alt="Refined Mortgage Group" loading="lazy" decoding="async" style="height:46px;width:auto;display:block">
         </a>
         <p>Ethan Brooks Mortgage Team · NMLS #1639987. A local Wisconsin advisor helping families make confident, well-planned mortgage decisions.</p>
         <div class="fw-lockup" style="margin-top:18px"><a href="https://www.fairway.com/" target="_blank" rel="noopener" style="display:inline-block;padding:10px 14px;background:#fff;border-radius:10px"><img src="/images/fairway-rmg-lockup.svg" alt="Fairway Home Mortgage · Refined Mortgage Group" style="height:44px;width:auto;display:block"></a></div>
